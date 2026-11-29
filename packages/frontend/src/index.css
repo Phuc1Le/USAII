@@ -1,140 +1,70 @@
+/* Shared foundation: neutral surfaces, clear boundaries, consistent controls. */
 :root {
-  --text: #6b6375;
-  --text-h: #08060d;
-  --bg: #fff;
-  --border: #e5e4e7;
-  --code-bg: #f4f3ec;
-  --accent: #aa3bff;
-  --accent-bg: rgba(170, 59, 255, 0.1);
-  --accent-border: rgba(170, 59, 255, 0.5);
-  --social-bg: rgba(244, 243, 236, 0.5);
-  --shadow:
-    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
-
-  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --mono: ui-monospace, Consolas, monospace;
-
-  font: 18px/145% var(--sans);
-  letter-spacing: 0.18px;
-  color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
+  font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #202124;
+  background: #fafafa;
+  font-size: 15px;
+  line-height: 1.6;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  color-scheme: light;
+  --ink: #202124;
+  --muted: #62656d;
+  --surface: #fff;
+  --canvas: #fafafa;
+  --subtle: #f3f4f5;
+  --line: #dedfe3;
+  --control-border: #8b8f98;
+  --focus: #285bcc;
+  --error: #a32929;
+  --radius: 6px;
+  --radius-panel: 10px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --mono: "SFMono-Regular", Consolas, monospace;
+  --shadow: 0 2px 8px #191b2006;
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; }
+button, input, textarea { font: inherit; }
+button, a, input, textarea, summary { -webkit-tap-highlight-color: transparent; }
+button { cursor: pointer; color: inherit; }
+button:disabled { cursor: not-allowed; opacity: .5; }
+a { color: inherit; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { line-height: 1.2; letter-spacing: -.035em; font-weight: 600; }
+h1 { font-size: clamp(28px, 3vw, 36px); }
+h2 { font-size: 18px; letter-spacing: -.02em; }
+p { overflow-wrap: anywhere; }
+input, textarea { width: 100%; border: 1px solid var(--control-border); border-radius: var(--radius); padding: 12px 14px; background: var(--surface); color: var(--ink); }
+input::placeholder, textarea::placeholder { color: var(--muted); }
+textarea { resize: vertical; min-height: 140px; }
+.primary-button, .secondary-button { min-height: 42px; border: 1px solid var(--ink); border-radius: var(--radius); padding: 9px 18px; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 20px; transition: background .15s; }
+.primary-button { color: #fff; background: var(--ink); }
+.primary-button:hover:not(:disabled) { background: #3d4047; }
+.secondary-button { background: #fff; border-color: var(--line); }
+.secondary-button:hover:not(:disabled) { background: var(--subtle); }
+.eyebrow, .field-label { font-size: 12px; font-weight: 500; color: var(--muted); }
+.eyebrow { display: block; margin-bottom: 12px; font-family: var(--mono); letter-spacing: .04em; }
+.error-text, .db-chat-error { color: var(--error); border-left: 3px solid var(--error); padding: 10px 14px; font-size: 14px; background: #fff; }
+.error-text .secondary-button { margin-top: 10px; }
+.app-header { min-height: 72px; padding: 12px 4vw; border-bottom: 1px solid var(--line); background: var(--surface); display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.brand { display: inline-flex; gap: 10px; align-items: center; text-decoration: none; font-weight: 650; font-size: 22px; letter-spacing: -.04em; }
+.brand-mark { display: grid; place-items: center; background: var(--ink); color: #fff; width: 29px; height: 29px; border-radius: 5px; font: 600 21px var(--mono); }
+.brand-context { font-size: 12px; color: var(--muted); letter-spacing: 0; font-weight: 400; margin-left: 14px; }
+.account-bar { display: flex; align-items: center; gap: 14px; font-size: 13px; }
+.account-bar > span { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-bar button { padding: 8px 12px; min-height: 40px; border: 1px solid transparent; background: transparent; border-radius: var(--radius); }
+.account-bar button:last-child { border-color: var(--line); }
+.account-bar button:hover, .account-bar button[aria-current] { background: var(--subtle); }
+@media (max-width: 600px) { .brand-context { display: none; } .account-bar { gap: 2px; } .account-bar > span { display: none; } .app-header { padding-inline: 16px; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 
-  @media (max-width: 1024px) {
-    font-size: 16px;
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #9ca3af;
-    --text-h: #f3f4f6;
-    --bg: #16171d;
-    --border: #2e303a;
-    --code-bg: #1f2028;
-    --accent: #c084fc;
-    --accent-bg: rgba(192, 132, 252, 0.15);
-    --accent-border: rgba(192, 132, 252, 0.5);
-    --social-bg: rgba(47, 48, 58, 0.5);
-    --shadow:
-      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
-  }
-
-  #social .button-icon {
-    filter: invert(1) brightness(2);
-  }
-}
-
-#root {
-  width: 1126px;
-  max-width: 100%;
-  margin: 0 auto;
-  text-align: center;
-  border-inline: 1px solid var(--border);
-  min-height: 100svh;
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-}
-
-h1,
-h2 {
-  font-family: var(--heading);
-  font-weight: 500;
-  color: var(--text-h);
-}
-
-h1 {
-  font-size: 56px;
-  letter-spacing: -1.68px;
-  margin: 32px 0;
-  @media (max-width: 1024px) {
-    font-size: 36px;
-    margin: 20px 0;
-  }
-}
-h2 {
-  font-size: 24px;
-  line-height: 118%;
-  letter-spacing: -0.24px;
-  margin: 0 0 8px;
-  @media (max-width: 1024px) {
-    font-size: 20px;
-  }
-}
-p {
-  margin: 0;
-}
-
-code,
-.counter {
-  font-family: var(--mono);
-  display: inline-flex;
-  border-radius: 4px;
-  color: var(--text-h);
-}
-
-code {
-  font-size: 15px;
-  line-height: 135%;
-  padding: 4px 8px;
-  background: var(--code-bg);
-}
-
-/* Account strip. Lives here, not in AuthPanel.css: App renders it on every
-   screen, so it must not depend on the auth screen being mounted. */
-.account-bar {
-  position: fixed;
-  top: 18px;
-  right: 22px;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 14px;
-  color: rgba(26, 24, 22, 0.78);
-}
-
-.account-bar button {
-  border: 1px solid rgba(36, 33, 31, 0.24);
-  border-radius: 999px;
-  padding: 6px 14px;
-  font: inherit;
-  font-size: 13px;
-  background: rgba(255, 251, 237, 0.86);
-  color: #1a1816;
-  cursor: pointer;
-}
-
-.account-bar button:hover {
-  background: #fffbed;
-}
+.skip-link { position: absolute; top: -100px; left: 16px; z-index: 100; background: #fff; padding: 10px 16px; border: 1px solid var(--ink); }
+.skip-link:focus { top: 12px; }

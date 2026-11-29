@@ -1,7 +1,7 @@
 import json
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
 # uvicorn's default LOGGING_CONFIG only attaches handlers to its own "uvicorn"/
@@ -22,7 +22,7 @@ from app.prompts import (
     build_summary_prompt,
     build_tasks_prompt,
 )
-from app.react import ChatDeps, build_agent, run_chat, to_pydantic_history
+from app.react import ChatDeps, build_agent, to_pydantic_history, stream_chat
 from app.schemas import (
     ChatRequest,
     ClarityAnswersRequest,
@@ -102,18 +102,29 @@ def chat(body: ChatRequest):
     agent = build_agent(chat_prompt.system_instruction)
     deps = ChatDeps(project_id=body.project_id)
     history = to_pydantic_history(body.history)
-
-    # Stopgap: run_chat blocks until the full ReAct loop (including any tool
-    # calls) finishes, so this yields the whole answer as one SSE chunk rather
-    # than streaming tokens — real two-phase streaming (status during tool
-    # execution, then token stream) is a separate follow-up task.
     async def event_generator():
-        answer = await run_chat(agent, body.new_message, deps, history)
-        payload = json.dumps({"role": "model", "content": answer})
-        yield f"data: {payload}\n\n"
+        try:
+            async for event in stream_chat(
+                agent,
+                body.new_message,
+                deps,
+                history,
+            ):
+                yield f"data: {json.dumps(event)}\n\n"
+        except HTTPException as exc:
+            yield f"data: {json.dumps({'error': exc.detail})}\n\n"
+            return
+
         yield "data: [DONE]\n\n"
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post("/agent/chat/summary", response_model=SummaryResponse)

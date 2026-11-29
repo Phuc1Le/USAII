@@ -2,11 +2,28 @@
 
 import hashlib
 import json
+from datetime import date
 
 from fastapi import HTTPException
 import httpx
 from app import schemas
 from app.config import AGENT_URL, USE_MOCK_AGENT
+
+
+def _post(path: str, *, json: dict) -> httpx.Response:
+    # Retry only inside the agent's provider client, never replay an entire plan
+    # or tool run here. Allow time for its three 20s model attempts and backoff.
+    try:
+        response = httpx.post(
+            f"{AGENT_URL}{path}", json=json,
+            timeout=httpx.Timeout(90.0, connect=10.0),
+        )
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, 'The AI agent took too long to respond. Please try again.') from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(503, 'The AI agent is unreachable. Check that the agent service is running.') from exc
+    _raise_for_agent_error(response)
+    return response
 
 
 def _agent_error_detail(res: httpx.Response) -> str:
@@ -56,7 +73,7 @@ def assess_clarity(body: schemas.IntakeRequest) -> schemas.ClarityResult:
                 schemas.ClarifyingQuestion(question="What is the one thing it must do?"),
             ]
         )
-    res = httpx.post(f"{AGENT_URL}/agent/clarity", json=body.model_dump(), timeout=60.0)
+    res = _post("/agent/clarity", json=body.model_dump())
     _raise_for_agent_error(res)
     return schemas.ClarityResult(**res.json())
 
@@ -70,7 +87,7 @@ def reassess_clarity(body: schemas.ClarityAnswersRequest) -> schemas.ClarityResu
             clarifying_questions=[],
             enriched_idea=f"{body.idea} {answers_text}"   # ← combined
         )
-    res = httpx.post(f"{AGENT_URL}/agent/clarity/answers", json=body.model_dump(), timeout=60.0)
+    res = _post("/agent/clarity/answers", json=body.model_dump())
     _raise_for_agent_error(res)
     return schemas.ClarityResult(**res.json())
 
@@ -82,7 +99,7 @@ def suggest_goals(body: schemas.GoalsRequest) -> schemas.GoalsResponse:
             schemas.Goal(title="MVP", description="Core flow only, with enough polish for early users.", complete_in=21),
             schemas.Goal(title="Production", description="A deployable version with reliability and handoff polish.", complete_in=45),
         ])
-    res = httpx.post(f"{AGENT_URL}/agent/goals", json=body.model_dump(), timeout=60.0)
+    res = _post("/agent/goals", json=body.model_dump())
     _raise_for_agent_error(res)
     return schemas.GoalsResponse(**res.json())
 
@@ -123,22 +140,34 @@ def generate_plan(body: schemas.PlanRequest) -> schemas.PlanResponse:
                 )
             ]
         )
-    res = httpx.post(f"{AGENT_URL}/agent/plan", json=body.model_dump(), timeout=60.0)
+    res = _post("/agent/plan", json=body.model_dump())
     _raise_for_agent_error(res)
-    return schemas.PlanResponse(**res.json())
+    try:
+        plan = schemas.PlanResponse(**res.json())
+        plan.validate_window(body.complete_in, date.today())
+        return plan
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(502, "The AI returned an invalid plan. Please generate it again.") from exc
 
-def generate_tasks(step: schemas.StepPlan, project_idea: str) -> list[schemas.SubTask]:
+def generate_tasks(
+    step: schemas.StepPlan, project_idea: str, *,
+    project_goal: str = "", decisions: list[str] | None = None,
+) -> list[schemas.SubTask]:
     if USE_MOCK_AGENT:
         return [
             schemas.SubTask(title="Research options", detail="Look into available tools"),
             schemas.SubTask(title="Make a decision", detail="Pick the best approach"),
             schemas.SubTask(title="Implement it", detail="Build the thing"),
         ]
-    res = httpx.post(f"{AGENT_URL}/agent/tasks", json={
+    res = _post("/agent/tasks", json={
         "step_title": step.title,
         "step_description": step.description,
         "project_idea": project_idea,
-    }, timeout=60.0)
+        "project_goal": project_goal,
+        "intended_start": step.intended_start or None,
+        "intended_end": step.intended_end or None,
+        "decisions": decisions or [],
+    })
     _raise_for_agent_error(res)
     return [schemas.SubTask(**t) for t in res.json()["tasks"]]
 
@@ -149,10 +178,10 @@ def summarize_chat(
 ) -> str:
     if USE_MOCK_AGENT:
         return "The user is working on their project plan. They have clarified requirements and are progressing through implementation steps."
-    res = httpx.post(f"{AGENT_URL}/agent/chat/summary", json={
+    res = _post("/agent/chat/summary", json={
         "messages": messages,
         "existing_summary": existing_summary,
-    }, timeout=60.0)
+    })
     _raise_for_agent_error(res)
     return res.json()["summary"]
 
@@ -169,6 +198,6 @@ def embed_text(text: str) -> list[float]:
             ((digest[i % len(digest)] * 31 + i) % 1000) / 500.0 - 1.0
             for i in range(EMBEDDING_DIM)
         ]
-    res = httpx.post(f"{AGENT_URL}/agent/embed", json={"text": text}, timeout=60.0)
+    res = _post("/agent/embed", json={"text": text})
     _raise_for_agent_error(res)
     return res.json()["embedding"]

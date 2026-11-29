@@ -186,23 +186,30 @@ def create_project(
         )
     )
 
-    # 2. save the project row
-    db_project = crud.create_project(db, body, user.id)
+    # Authentication may already have opened a transaction on this session.
+    # Flush helpers obtain IDs; commit once after all writes and serialization.
+    decision_ids = []
+    try:
+        db_project = crud.create_project(db, body, user.id)
+        for qa in body.clarifying_answers:
+            if qa.answer.strip():
+                decision = crud.save_decision(
+                    db, db_project.id, f"Q: {qa.question}\nA: {qa.answer.strip()}",
+                    commit=False,
+                )
+                decision_ids.append(decision.id)
+        db_steps = crud.create_steps_from_plan(db, db_project.id, plan.steps)
+        crud.create_milestones_from_plan(db, db_project.id, plan.milestones, db_steps)
+        result = serializers.serialize_project(db_project)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
-    # save any answered clarifying questions as decisions now that the project has an id
-    for qa in body.clarifying_answers:
-        if qa.answer.strip():
-            decision = crud.save_decision(db, db_project.id, f"Q: {qa.question}\nA: {qa.answer.strip()}")
-            # embedding is filled in the background — see _embed_decision_in_background
-            background_tasks.add_task(_embed_decision_in_background, decision.id)
-
-    # 3. save steps + milestones
-    db_steps = crud.create_steps_from_plan(db, db_project.id, plan.steps)
-    crud.create_milestones_from_plan(db, db_project.id, plan.milestones, db_steps)
-
-    # 4. reload and return
-    db.refresh(db_project)
-    return serializers.serialize_project(db_project)
+    # Schedule embeddings only after the decisions have actually been committed.
+    for decision_id in decision_ids:
+        background_tasks.add_task(_embed_decision_in_background, decision_id)
+    return result
 
 
 @app.patch("/api/v1/projects/{project_id}", response_model=schemas.Project)
@@ -263,8 +270,8 @@ def require_internal_token(x_internal_token: str | None = Header(default=None)) 
     response_model=schemas.Step,
     dependencies=[Depends(require_internal_token)],
 )
-def get_step(step_id: int, db: Session = Depends(get_db)):
-    step = crud.get_step(db, step_id)
+def get_step(step_id: int, project_id: int, db: Session = Depends(get_db)):
+    step = crud.get_step(db, step_id, project_id)
     if not step:
         raise HTTPException(status_code=404, detail="Step not found")
     return serializers.serialize_step(step)
@@ -363,7 +370,11 @@ def get_tasks(
         intended_end=step.intended_end or "",
         depends_on=[],
     )
-    subtasks = agent_client.generate_tasks(step_plan, step.project.idea)
+    subtasks = agent_client.generate_tasks(
+        step_plan, step.project.idea,
+        project_goal=step.project.goal or "",
+        decisions=[d.content for d in sorted(crud.get_decisions(db, step.project_id), key=lambda d: d.id)],
+    )
     try:
         db_tasks = crud.create_tasks_for_step(db, step_id, subtasks)
     except IntegrityError:
@@ -445,6 +456,7 @@ def send_message(
 
     def step_context(s) -> dict:
         return {
+            "id": str(s.id),
             "title": s.title,
             "description": s.description or "",
             "status": s.status,
@@ -510,7 +522,9 @@ def send_message(
         chat_request["summary"] = session.summary
 
     # tolerant to markdown emphasis, bullets, and casing around the "DECISION:" marker
-    decision_re = re.compile(r"^[\s*_>-]*decision\s*:\s*", re.IGNORECASE)
+    from app.chat_stream import DECISION_RE, DecisionLineFilter
+
+    decision_re = DECISION_RE
 
     def is_decision_line(text: str) -> bool:
         return bool(decision_re.match(text.strip()))
@@ -522,7 +536,7 @@ def send_message(
 
         Runs on its own DB session: the request's session belongs to the
         request/response cycle, and this runs from inside the streaming body —
-        including from the `finally` path, after the client has disconnected.
+        after the agent has confirmed a complete response.
         """
         if not visible_response.strip() and not full_response.strip():
             return False
@@ -550,7 +564,8 @@ def send_message(
     def real_stream():
         full_response = ""      # raw model output, including any DECISION lines
         visible_response = ""   # what the user actually sees / what gets persisted as the message
-        line_buffer = ""
+        decision_filter = DecisionLineFilter()
+        completed = False
         # a long answer can take well over httpx's 5s default before the first token
         # arrives; without this the stream dies mid-sentence on slow turns
         timeout = httpx.Timeout(180.0, connect=10.0)
@@ -561,36 +576,44 @@ def send_message(
                     if line.startswith("data: "):
                         payload = line[6:]
                         if payload == "[DONE]":
+                            completed = True
                             break
                         try:
-                            token = json.loads(payload).get("content", "")
+                            event = json.loads(payload)
+                            if event.get("error"):
+                                yield f"data: {json.dumps({'error': event['error']})}\n\n"
+                                return
+                            if event.get("type") in {"tool_start","tool_end"}:
+                                yield f"data: {json.dumps(event)}\n\n"
+                                continue
+                            token = event.get("content", "")
                         except json.JSONDecodeError:
                             token = payload
                         if not token:
                             continue
                         full_response += token
-                        line_buffer += token
-                        # only forward complete lines, so a trailing DECISION line can be withheld
-                        while "\n" in line_buffer:
-                            nl_index = line_buffer.index("\n")
-                            complete_line = line_buffer[:nl_index + 1]
-                            line_buffer = line_buffer[nl_index + 1:]
-                            if not is_decision_line(complete_line):
-                                visible_response += complete_line
-                                yield f"data: {json.dumps({'content': complete_line})}\n\n"
+                        visible = decision_filter.feed(token)
+                        if visible:
+                            visible_response += visible
+                            yield f"data: {json.dumps({'content': visible})}\n\n"
 
-                if line_buffer and not is_decision_line(line_buffer):
-                    visible_response += line_buffer
-                    yield f"data: {json.dumps({'content': line_buffer})}\n\n"
-        finally:
-            # in `finally` so a client disconnect (or an agent error mid-stream) still
-            # persists whatever was generated — otherwise the turn vanishes from history
-            # and the next request rebuilds context without it
-            try:
-                decision_saved = persist_turn(visible_response, full_response)
-            except Exception:
-                logger.exception("failed to persist assistant turn for session %s", session_id)
-                decision_saved = False
+                if not completed:
+                    yield f"data: {json.dumps({'error': 'Chat was interrupted. Please try again.'})}\n\n"
+                    return
+                tail = decision_filter.finish()
+                if tail:
+                    visible_response += tail
+                    yield f"data: {json.dumps({'content': tail})}\n\n"
+        except httpx.HTTPError:
+            yield f"data: {json.dumps({'error': 'The AI agent could not complete the reply. Please try again.'})}\n\n"
+            return
+
+        try:
+            decision_saved = persist_turn(visible_response, full_response)
+        except Exception:
+            logger.exception("failed to persist assistant turn for session %s", session_id)
+            yield f"data: {json.dumps({'error': 'Could not save the reply. Please reload the chat.'})}\n\n"
+            return
 
         # only reached on a clean finish — a disconnected client cannot be yielded to
         if decision_saved:
@@ -598,7 +621,14 @@ def send_message(
 
         yield "data: [DONE]\n\n"
 
-    return StreamingResponse(real_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        real_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 def _maybe_summarize(db: Session, session_id: int) -> None:

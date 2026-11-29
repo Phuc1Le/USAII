@@ -3,6 +3,7 @@ __pycache__/
 .venv
 .env
 app.db
+logs/
 
 # local manual-testing scripts
 scripts/

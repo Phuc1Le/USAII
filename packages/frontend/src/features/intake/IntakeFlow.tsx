@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { useMutation } from "@tanstack/react-query"
 import { apiFetch } from "../../api/client"
@@ -13,7 +13,6 @@ import type {
   Project,
 } from "../../api"
 import ChoicePanel from "./components/ChoicePanel"
-import Starfield from "./components/Starfield"
 import ThinkingPanel from "./components/ThinkingPanel"
 import { categories, descriptionOptions, fallbackDescriptions } from "./intakeOptions"
 import type { IntakeStep } from "./types"
@@ -30,13 +29,22 @@ function errorText(error: unknown): string {
   const message = error instanceof Error && error.message ? error.message : ""
   if (!message) return "Something went wrong. Please try again."
   if (message.includes("RESOURCE_EXHAUSTED") || message.startsWith("429")) {
-    return "The AI service is out of quota right now. Wait a minute and try again."
+    return "The AI service has reached a usage limit. Please try again later."
   }
   return message
 }
 
 export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
   const [step, setStep] = useState<IntakeStep>("landing")
+  const stageRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (step === "landing") return
+    const target = stageRef.current?.querySelector<HTMLElement>("input, textarea, h1, h2")
+    if (target) {
+      if (target.matches("h1, h2")) target.tabIndex = -1
+      target.focus()
+    }
+  }, [step])
   const [category, setCategory] = useState("")
   const [description, setDescription] = useState("")
   const [idea, setIdea] = useState("")
@@ -64,18 +72,26 @@ export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
   })
 
   const goalsMutation = useMutation({
-    mutationFn: (payload: GoalsRequest) =>
-      apiFetch<GoalsResponse>("/projects/goals", {
+    mutationFn: async (payload: GoalsRequest) => {
+      const result = await apiFetch<GoalsResponse>("/projects/goals", {
         method: "POST",
         body: JSON.stringify(payload),
-    }),
-    onMutate: () => setStep("goalThinking"),
+      })
+      if (result.goals.length === 0) throw new Error("No goals were returned. Please try again.")
+      return result
+    },
+    onMutate: () => {
+      setGoals([])
+      setSelectedGoal(null)
+      createProjectMutation.reset()
+      setStep("goalThinking")
+    },
     onSuccess: (result) => {
       setGoals(result.goals)
       setSelectedGoal(result.goals[0] ?? null)
       setStep("goals")
     },
-    onError: () => setStep("clarify"),
+    onError: () => setStep("goalError"),
   })
 
   const answersMutation = useMutation({
@@ -155,10 +171,7 @@ export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
     const enrichedIdea = result?.enriched_idea?.trim()
     const ideaForGoals = enrichedIdea || idea.trim()
     setGoalIdea(ideaForGoals)
-    // The clarify banner reads `answersMutation.error ?? goalsMutation.error`, and several
-    // paths here (all-blank answers, skip assessment) reach goals without re-running
-    // answersMutation — so its old error would outlive the failure it described and be
-    // shown in place of a new, unrelated goals failure.
+    // Goal failures have their own recovery screen; discard old assessment errors.
     answersMutation.reset()
     goalsMutation.mutate({
       category: category.trim(),
@@ -303,23 +316,30 @@ export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
   const clarityPercent = Math.round((clarity?.clarity_score ?? 0) * 100)
 
   return (
-    <main className="idea-shell">
-      <Starfield />
-      <section className="hero-stage">
+    <main id="main-content" tabIndex={-1} className="idea-shell">
+      <section className="hero-stage" ref={stageRef}>
         {step === "landing" && (
           <div className="landing-copy">
-            <h1>Welcome to Stella</h1>
-            <p>Let's get started</p>
+            <span className="eyebrow">A clear path from idea to execution</span>
+            <h1>Less guesswork.<br /><span>More forward.</span></h1>
+            <p>Turn rough ideas into structured project roadmaps.</p>
+            <p className="landing-detail">Define your goal. Break it into actionable steps. Keep your tasks, milestones, and decisions in one place.</p>
             <button className="primary-button" onClick={() => setStep("category")}>
-              Dive in
+              Start a project <span aria-hidden="true">↗</span>
             </button>
+            <span className="landing-note">Start with an idea. No account required.</span>
+            <div className="landing-workflow" aria-label="How Stella works">
+              <div><span>01 / DEFINE</span><h2>Give your idea direction.</h2><p>Choose a focus and a goal that fits your timeline.</p></div>
+              <div><span>02 / PLAN</span><h2>Make the next step clear.</h2><p>Get a roadmap with tasks and connected milestones.</p></div>
+              <div><span>03 / BUILD</span><h2>Move forward with context.</h2><p>Track progress and work through questions with your AI assistant.</p></div>
+            </div>
           </div>
         )}
 
         {step === "category" && (
           <ChoicePanel
             key="category"
-            eyebrow="First shape"
+            eyebrow="New project / 01"
             title="Choose your category"
             value={category}
             options={categories}
@@ -348,12 +368,13 @@ export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
           <form className="form-panel idea-panel" onSubmit={submitIdea}>
             <div>
               <span className="eyebrow">{category} / {description}</span>
-              <h1>Jot down your idea here ....</h1>
+              <h1>Describe your idea.</h1>
             </div>
             <textarea
+              aria-label="Your project idea"
               value={idea}
               onChange={(event) => setIdea(event.target.value)}
-              placeholder="Write the raw version. Fuzzy is welcome."
+              placeholder="What do you want to build, who is it for, and what should it achieve?"
               rows={7}
             />
             {intakeMutation.isError && (
@@ -380,11 +401,35 @@ export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
           />
         )}
 
+        {step === "goalError" && (
+          <div className="form-panel result-panel">
+            <span className="eyebrow">Goal suggestions</span>
+            <h1>We couldn’t generate your goals.</h1>
+            <p>Your idea and answers are still here. Retry to pick up where you left off.</p>
+            <p className="error-text" role="alert">{errorText(goalsMutation.error)}</p>
+            <div className="panel-actions">
+              <button type="button" className="secondary-button" onClick={goBackFromGoals}>
+                Back
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                disabled={goalsMutation.isPending || !goalsMutation.variables}
+                onClick={() => {
+                  if (goalsMutation.variables) goalsMutation.mutate(goalsMutation.variables)
+                }}
+              >
+                Retry goals
+              </button>
+            </div>
+          </div>
+        )}
+
         {step === "projectThinking" && (
           <ThinkingPanel
             eyebrow="Creating project"
             title="Building your plan..."
-            message="Saving the project and asking the backend to generate steps, milestones, and timeline details."
+            message="Organizing your goal into steps, milestones, and a realistic timeline."
           />
         )}
 
@@ -402,6 +447,7 @@ export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
               <h2 className="question-title">{currentQuestion.question}</h2>
             </div>
             <textarea
+              aria-label={currentQuestion.question}
               value={answers[questionIndex] ?? ""}
               onChange={(event) => updateAnswer(event.target.value)}
               placeholder="Add a quick answer, or skip this question."
@@ -432,8 +478,8 @@ export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
                 Next
               </button>
             </div>
-            {(answersMutation.isError || goalsMutation.isError) && (
-              <p className="error-text">{errorText(answersMutation.error ?? goalsMutation.error)}</p>
+            {answersMutation.isError && (
+              <p className="error-text" role="alert">{errorText(answersMutation.error)}</p>
             )}
           </form>
         )}
@@ -457,6 +503,7 @@ export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
                   type="button"
                   className={`goal-option ${selectedGoal?.title === goal.title ? "selected" : ""}`}
                   key={goal.title}
+                  aria-pressed={selectedGoal?.title === goal.title}
                   onClick={() => setSelectedGoal(goal)}
                 >
                   <span>{goal.title}</span>

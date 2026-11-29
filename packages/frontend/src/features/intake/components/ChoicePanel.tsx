@@ -38,7 +38,9 @@ export default function ChoicePanel({
         <h1>{title}</h1>
       </div>
       <div className="combo-wrap">
+        <label className="field-label" htmlFor="project-choice">Search or enter your own</label>
         <input
+          id="project-choice"
           value={input}
           onChange={(event) => setInput(event.target.value)}
           placeholder={placeholder}
@@ -46,8 +48,8 @@ export default function ChoicePanel({
         />
         <div className="dropdown-list">
           {(filteredOptions.length > 0 ? filteredOptions : [input]).filter(Boolean).map((option) => (
-            <button type="button" key={option} onClick={() => setInput(option)}>
-              {option}
+            <button type="button" key={option} aria-pressed={input === option} onClick={() => setInput(option)}>
+              {option}<span aria-hidden="true">{input === option ? "✓" : "↗"}</span>
             </button>
           ))}
         </div>

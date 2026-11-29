@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react"
-import confetti from "canvas-confetti"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { Project, Step, Task } from "../../../api"
 import { apiFetch } from "../../../api/client"
 import ChatPanel from "./ChatPanel"
@@ -11,40 +10,11 @@ type Props = {
   selectedProject: Project | null
   onSelectProject: (p: Project) => void
   onBackHome: () => void
+  onProjectsUpdated?: (projects: Project[]) => void
 }
 
 type LockAlert = { stepId: string; stepTitle: string; depNames: string[] } | null
-type TaskMap = Record<string, "todo" | "done">
-type StepStatusMap = Record<string, Step["status"]>
-type MilestoneStatusMap = Record<string, boolean>
-
 const CARDS_PER_PAGE = 3
-
-function buildTaskMap(steps: Step[]): TaskMap {
-  const map: TaskMap = {}
-  for (const step of steps) {
-    for (const task of step.tasks) {
-      map[task.id] = task.status
-    }
-  }
-  return map
-}
-
-function buildStepStatusMap(steps: Step[]): StepStatusMap {
-  const map: StepStatusMap = {}
-  for (const step of steps) {
-    map[step.id] = step.status
-  }
-  return map
-}
-
-function buildMilestoneStatusMap(project: Project | null): MilestoneStatusMap {
-  const map: MilestoneStatusMap = {}
-  for (const milestone of project?.milestones ?? []) {
-    map[milestone.id] = Boolean(milestone.achieved_at)
-  }
-  return map
-}
 
 function getDayLabel(steps: Step[], idx: number): string {
   const step = steps[idx]
@@ -61,227 +31,148 @@ export default function ProjectDashboard({
   selectedProject: propSelected,
   onSelectProject,
   onBackHome,
+  onProjectsUpdated,
 }: Props) {
   const [allProjects, setAllProjects] = useState<Project[]>(propProjects)
-  const [selectedProject] = useState<Project | null>(propSelected)
-
-  // project completion checkbox — synced from backend on mount
-  const [completedIds, setCompletedIds] = useState<Set<string>>(
-    () => new Set(propProjects.filter((p) => p.status === "completed").map((p) => p.id)),
-  )
-
-  // lazily-fetched tasks per step id
-  const [stepTasks, setStepTasks] = useState<Record<string, Task[]>>({})
-
-  // local step statuses (updated when user marks a step done)
-  const [stepStatuses, setStepStatuses] = useState<StepStatusMap>(() =>
-    buildStepStatusMap(propSelected?.steps ?? []),
-  )
-
+  const selectedProject = allProjects.find((p) => p.id === propSelected?.id) ?? null
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [needsRefresh, setNeedsRefresh] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const savingRef = useRef(false)
+  const mounted = useRef(false)
+  const [loadedSteps, setLoadedSteps] = useState<Set<string>>(() => new Set())
+  const [taskErrors, setTaskErrors] = useState<Record<string, string>>({})
   const [offset, setOffset] = useState(0)
   const [expandedId, setExpandedId] = useState<string | null>(null)
-  const [taskMap, setTaskMap] = useState<TaskMap>(() =>
-    buildTaskMap(propSelected?.steps ?? []),
-  )
-  const [milestoneAchieved, setMilestoneAchieved] = useState<MilestoneStatusMap>(() =>
-    buildMilestoneStatusMap(propSelected),
-  )
   const [proceededSteps, setProceededSteps] = useState<Set<string>>(() => new Set())
   const [lockAlert, setLockAlert] = useState<LockAlert>(null)
   const [chatStepId, setChatStepId] = useState<string | null>(null)
-
-  // Fetch all projects from backend — also refreshes completedIds from real DB state
+  const lockDialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
-    apiFetch<Project[]>("/projects")
-      .then((fetched) => {
-        setAllProjects(fetched)
-        setCompletedIds(
-          new Set(fetched.filter((p) => p.status === "completed").map((p) => p.id)),
-        )
-      })
-      .catch(() => {})
-  }, [])
+    if (lockAlert) lockDialog.current?.showModal()
+  }, [lockAlert])
+  const writesDisabled = loading || saving || needsRefresh
+  const completedIds = new Set(allProjects.filter((p) => p.status === "completed").map((p) => p.id))
 
-  // Lazy-load tasks when a step is expanded
+  const refreshProjects = useCallback(async () => {
+    const fetched = await apiFetch<Project[]>("/projects")
+    if (!mounted.current) return
+    setAllProjects(fetched)
+    setTaskErrors({})
+    onProjectsUpdated?.(fetched)
+    setNeedsRefresh(false)
+    setSaveError(null)
+  }, [onProjectsUpdated])
+
   useEffect(() => {
-    if (!expandedId) return
+    mounted.current = true
+    let active = true
+    // Always reload on mount, even if sessionStorage supplied a cached project.
+    apiFetch<Project[]>("/projects").then((fetched) => {
+      if (!active) return
+      setAllProjects(fetched)
+      onProjectsUpdated?.(fetched)
+    }).catch(() => {
+      if (!active) return
+      setSaveError("Couldn't load saved progress. Please refresh before making changes.")
+      setNeedsRefresh(true)
+    }).finally(() => { if (active) setLoading(false) })
+    return () => { active = false; mounted.current = false }
+  }, [onProjectsUpdated])
+
+  useEffect(() => {
+    if (loading || !expandedId) return
     const step = selectedProject?.steps.find((s) => s.id === expandedId)
-    if (!step) return
-    if (stepTasks[expandedId] !== undefined) return
-    if (step.tasks.length > 0) return
-    apiFetch<Task[]>(`/steps/${expandedId}/tasks`)
-      .then((tasks) => {
-        setStepTasks((prev) => ({ ...prev, [expandedId]: tasks }))
-        setTaskMap((prev) => {
-          const next = { ...prev }
-          for (const t of tasks) next[t.id] = t.status
-          return next
-        })
-      })
-      .catch(() => setStepTasks((prev) => ({ ...prev, [expandedId]: [] })))
-  }, [expandedId, selectedProject?.steps, stepTasks])
+    if (!step || loadedSteps.has(expandedId) || step.tasks.length || taskErrors[expandedId]) return
+    let active = true
+    apiFetch<Task[]>(`/steps/${expandedId}/tasks`).then((tasks) => {
+      if (!active) return
+      setAllProjects((prev) => prev.map((p) => ({ ...p,
+        steps: p.steps.map((s) => s.id === expandedId ? { ...s, tasks } : s),
+      })))
+      setLoadedSteps((prev) => new Set(prev).add(expandedId))
+    }).catch((error: unknown) => {
+      if (!active) return
+      setTaskErrors((prev) => ({ ...prev, [expandedId]: error instanceof Error ? error.message : "Please try again." }))
+    })
+    return () => { active = false }
+  }, [loading, expandedId, selectedProject?.steps, loadedSteps, taskErrors])
 
-  // ── Helpers ──
+  async function reloadProgress() {
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    try { await refreshProjects() }
+    catch { if (mounted.current) setSaveError("Couldn't reload saved progress. Please try again.") }
+    finally { savingRef.current = false; if (mounted.current) setSaving(false) }
+  }
+
+  async function saveChange(path: string, body: object): Promise<boolean> {
+    if (savingRef.current || writesDisabled) return false
+    savingRef.current = true
+    setSaving(true)
+    setSaveError(null)
+    let saved = false
+    try {
+      await apiFetch(path, { method: "PATCH", body: JSON.stringify(body) })
+      saved = true
+      if (!mounted.current) return false
+      await refreshProjects()
+      return true
+    } catch (error) {
+      if (mounted.current) {
+        setSaveError(saved ? "Saved, but couldn't reload progress. Refresh to see the latest state."
+          : `Couldn't confirm the change. ${error instanceof Error ? error.message : "Please try again."}`)
+        setNeedsRefresh(true)
+      }
+      return false
+    } finally {
+      savingRef.current = false
+      if (mounted.current) setSaving(false)
+    }
+  }
 
   function displayName(project: Project): string {
     const idx = allProjects.findIndex((p) => p.id === project.id)
     return idx === -1 ? project.title : `Project ${idx + 1}`
   }
 
-  function celebrateProjectComplete() {
-    confetti({
-      particleCount: 80,
-      spread: 70,
-      origin: { y: 0.65 },
-    })
-    confetti({
-      particleCount: 45,
-      angle: 60,
-      spread: 55,
-      origin: { x: 0, y: 0.75 },
-    })
-    confetti({
-      particleCount: 45,
-      angle: 120,
-      spread: 55,
-      origin: { x: 1, y: 0.75 },
-    })
+  async function toggleProjectComplete(p: Project) {
+    await saveChange(`/projects/${p.id}`, { status: p.status === "completed" ? "active" : "completed" })
   }
 
-  function toggleProjectComplete(p: Project) {
-    const nowComplete = !completedIds.has(p.id)
-    if (nowComplete) {
-      celebrateProjectComplete()
-    }
-    setCompletedIds((prev) => {
-      const next = new Set(prev)
-      if (nowComplete) {
-        next.add(p.id)
-      } else {
-        next.delete(p.id)
-      }
-      return next
-    })
-    apiFetch(`/projects/${p.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ status: nowComplete ? "completed" : "active" }),
-    }).catch(() =>
-      setCompletedIds((prev) => {
-        const next = new Set(prev)
-        if (nowComplete) {
-          next.delete(p.id)
-        } else {
-          next.add(p.id)
-        }
-        return next
-      }),
-    )
-  }
-
-  function stepStatus(step: Step): Step["status"] {
-    return stepStatuses[step.id] ?? step.status
-  }
+  function stepStatus(step: Step): Step["status"] { return step.status }
 
   function isStepLocked(step: Step): boolean {
-    if (proceededSteps.has(step.id)) return false
-    return step.depends_on.some((depId) => {
-      const dep = steps.find((s) => s.id === depId)
-      return dep && stepStatus(dep) !== "done"
-    })
+    return !proceededSteps.has(step.id) && step.depends_on.some((id) =>
+      steps.some((s) => s.id === id && s.status !== "done"))
   }
 
   function getBlockingDepNames(step: Step): string[] {
-    return step.depends_on
-      .map((depId) => steps.find((s) => s.id === depId))
-      .filter((s): s is Step => !!s && stepStatus(s) !== "done")
-      .map((s) => s.title)
+    return steps.filter((s) => step.depends_on.includes(s.id) && s.status !== "done").map((s) => s.title)
   }
 
   function allTasksDone(step: Step): boolean {
-    const tasks = stepTasks[step.id] ?? step.tasks
-    return tasks.length > 0 && tasks.every((t) => taskMap[t.id] === "done")
+    return step.tasks.length > 0 && step.tasks.every((t) => t.status === "done")
   }
 
-  function isStepMarkedDone(step: Step): boolean {
-    return stepStatus(step) === "done"
-  }
-
-  function isStepComplete(step: Step): boolean {
-    return allTasksDone(step) || isStepMarkedDone(step)
-  }
-
-  function isMilestoneAchieved(milestoneId: string, step: Step): boolean {
-    return milestoneAchieved[milestoneId] || isStepComplete(step)
-  }
-
-  // Bug fix: only the checkbox toggles the task, not the whole row
-  function syncMilestoneForStep(step: Step) {
-    const milestone = milestones.find((m) => m.step_id === step.id)
-    if (!milestone || milestoneAchieved[milestone.id] || !isStepComplete(step)) return
-
-    setMilestoneAchieved((prev) => ({ ...prev, [milestone.id]: true }))
-    apiFetch(`/milestones/${milestone.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ achieved: true }),
-    }).catch(() =>
-      setMilestoneAchieved((prev) => ({ ...prev, [milestone.id]: false })),
-    )
-  }
+  function isStepMarkedDone(step: Step): boolean { return stepStatus(step) === "done" }
+  function isStepComplete(step: Step): boolean { return isStepMarkedDone(step) }
 
   function toggleTask(taskId: string) {
-    const newStatus: "todo" | "done" = taskMap[taskId] === "done" ? "todo" : "done"
-    setTaskMap((prev) => ({ ...prev, [taskId]: newStatus }))
-    apiFetch(`/tasks/${taskId}`, {
-      method: "PATCH",
-      body: JSON.stringify({ status: newStatus }),
-    }).catch(() =>
-      // revert on failure
-      setTaskMap((prev) => ({ ...prev, [taskId]: newStatus === "done" ? "todo" : "done" })),
-    )
-
-    const step = steps.find((s) =>
-      (stepTasks[s.id] ?? s.tasks).some((task) => task.id === taskId),
-    )
-    if (step) {
-      const tasks = stepTasks[step.id] ?? step.tasks
-      const allDone = tasks.length > 0 && tasks.every((t) =>
-        t.id === taskId ? newStatus === "done" : taskMap[t.id] === "done",
-      )
-      if (allDone || isStepMarkedDone(step)) {
-        syncMilestoneForStep(step)
-      }
-    }
+    const task = steps.flatMap((s) => s.tasks).find((t) => t.id === taskId)
+    if (task) void saveChange(`/tasks/${taskId}`, { status: task.status === "done" ? "todo" : "done" })
   }
 
-  function toggleMilestone(milestoneId: string) {
-    const nextAchieved = !milestoneAchieved[milestoneId]
-    setMilestoneAchieved((prev) => ({ ...prev, [milestoneId]: nextAchieved }))
-    apiFetch(`/milestones/${milestoneId}`, {
-      method: "PATCH",
-      body: JSON.stringify({ achieved: nextAchieved }),
-    }).catch(() =>
-      setMilestoneAchieved((prev) => ({ ...prev, [milestoneId]: !nextAchieved })),
-    )
-  }
-
-  function markStepDone(step: Step) {
-    setStepStatuses((prev) => ({ ...prev, [step.id]: "done" }))
-    const milestone = selectedProject?.milestones?.find((m) => m.step_id === step.id)
-    if (milestone && !milestoneAchieved[milestone.id]) {
-      setMilestoneAchieved((prev) => ({ ...prev, [milestone.id]: true }))
-      apiFetch(`/milestones/${milestone.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ achieved: true }),
-      }).catch(() =>
-        setMilestoneAchieved((prev) => ({ ...prev, [milestone.id]: false })),
-      )
+  async function markStepDone(step: Step) {
+    if (!await saveChange(`/steps/${step.id}`, { status: "done" }) || !mounted.current) return
+    const nextIndex = steps.findIndex((s) => s.id === step.id) + 1
+    if (nextIndex < steps.length) {
+      setOffset(Math.max(0, Math.min(nextIndex, steps.length - CARDS_PER_PAGE)))
+      setExpandedId(steps[nextIndex].id)
+      setChatStepId(null)
     }
-    apiFetch(`/steps/${step.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ status: "done" }),
-    }).catch(() =>
-      setStepStatuses((prev) => ({ ...prev, [step.id]: step.status })),
-    )
   }
 
   function proceedAnyway() {
@@ -294,13 +185,11 @@ export default function ProjectDashboard({
   // ── Derived ──
 
   const project = selectedProject
-  const steps = project?.steps ?? []
+  const steps = [...(project?.steps ?? [])].sort((a, b) => a.order_index - b.order_index || a.id.localeCompare(b.id))
   const milestones = project?.milestones ?? []
   const visibleSteps = steps.slice(offset, offset + CARDS_PER_PAGE)
   const expandedStep = steps.find((s) => s.id === expandedId) ?? null
-  const expandedTasks = expandedId !== null
-    ? (stepTasks[expandedId] ?? expandedStep?.tasks ?? [])
-    : []
+  const expandedTasks = expandedStep?.tasks ?? []
 
   /* ── No project ── */
   if (!project) {
@@ -309,8 +198,11 @@ export default function ProjectDashboard({
         <section className="hero-stage">
           <div className="form-panel" style={{ textAlign: "center", maxWidth: 560 }}>
             <span className="eyebrow">Dashboard</span>
-            <h1 style={{ fontSize: "clamp(32px,4vw,54px)", margin: 0 }}>No project yet.</h1>
-            <p style={{ marginTop: 16 }}>Create a project from the home flow first.</p>
+            <h1 style={{ fontSize: "clamp(32px,4vw,54px)", margin: 0 }}>{loading ? "Loading projects..." : "No project selected."}</h1>
+            {saveError ? <div role="alert">
+              <p className="error-text">{saveError}</p>
+              <button type="button" className="secondary-button" disabled={saving} onClick={reloadProgress}>Refresh progress</button>
+            </div> : !loading && <p style={{ marginTop: 16 }}>Create a project from the home flow first.</p>}
             <div className="panel-actions" style={{ marginTop: 24 }}>
               <button className="primary-button" onClick={onBackHome}>Back home</button>
             </div>
@@ -326,13 +218,13 @@ export default function ProjectDashboard({
       {/* Sidebar */}
       <aside className="db-sidebar">
         <div className="db-sidebar-top">
-          <span className="db-sidebar-app-name">Dashboard</span>
-          <button className="db-detail-btn" onClick={onBackHome} title="Back home">✕</button>
+          <span className="db-sidebar-app-name">Workspace</span>
+          <button className="db-detail-btn" onClick={onBackHome}>+ New project</button>
         </div>
 
         <div className="db-sidebar-section-header">
           <span className="db-sidebar-label">Projects</span>
-          <span className="db-sidebar-label">Detail</span>
+          <span className="db-sidebar-label">{allProjects.length}</span>
         </div>
 
         <ul className="db-project-list">
@@ -341,25 +233,42 @@ export default function ProjectDashboard({
               <button
                 className={`db-project-icon-btn${completedIds.has(p.id) ? " completed" : ""}`}
                 title={completedIds.has(p.id) ? "Mark active" : "Mark complete"}
+                aria-label={`${completedIds.has(p.id) ? "Mark active" : "Mark complete"}: ${displayName(p)}`}
+                aria-pressed={completedIds.has(p.id)}
+                disabled={writesDisabled}
                 onClick={() => toggleProjectComplete(p)}
-              />
-              <span className="db-project-name" onClick={() => onSelectProject(p)}>
+              >{completedIds.has(p.id) ? "✓" : "○"}</button>
+              <button className="db-project-name" aria-current={p.id === project.id ? "page" : undefined} onClick={() => onSelectProject(p)}>
                 {displayName(p)}
-              </span>
-              <button className="db-detail-btn" onClick={() => onSelectProject(p)}>Detail</button>
+              </button>
             </li>
           ))}
         </ul>
       </aside>
 
       {/* Main content */}
-      <main className="db-main">
-        <h1 className="db-project-title">{displayName(project)}</h1>
+      <main id="main-content" tabIndex={-1} className="db-main">
+        <div className="db-page-heading">
+          <div><span className="eyebrow">{project.category} / Roadmap</span><h1 className="db-project-title">{displayName(project)}</h1><p>{project.idea}</p></div>
+          <span className="status-badge">{project.status === "completed" ? "Completed" : "In progress"}</span>
+        </div>
+        <div className="db-summary">
+          <div><span>Selected goal</span><strong>{project.goal}</strong></div>
+          <div><span>Steps complete</span><strong>{steps.filter((s) => s.status === "done").length} / {steps.length}</strong></div>
+          <div><span>Milestones reached</span><strong>{milestones.filter((m) => m.achieved_at).length} / {milestones.length}</strong></div>
+        </div>
+        <div className="db-section-heading"><h2>Project roadmap</h2><span>Steps {steps.length ? offset + 1 : 0}–{Math.min(offset + CARDS_PER_PAGE, steps.length)} of {steps.length}</span></div>
+        {(loading || saving) && <p role="status">{loading ? "Loading saved progress..." : "Saving and refreshing..."}</p>}
+        {saveError && <div role="alert" className="error-text">
+          <p>{saveError}</p>
+          <button type="button" className="secondary-button" disabled={saving} onClick={reloadProgress}>Refresh progress</button>
+        </div>}
 
         {/* Slider: timeline + cards + arrows */}
         <div className="db-slider-wrap">
           <button
             className="db-arrow"
+            aria-label="Previous steps"
             onClick={() => setOffset((o) => Math.max(0, o - 1))}
             disabled={offset === 0}
           >←</button>
@@ -372,21 +281,15 @@ export default function ProjectDashboard({
                 const pct = visibleSteps.length === 1
                   ? "50%"
                   : `${(i / (visibleSteps.length - 1)) * 100}%`
-                const milestone = milestones.find((m) => m.step_id === step.id)
-                const milestoneDone = milestone ? isMilestoneAchieved(milestone.id, step) : false
                 return (
                   <div key={step.id} className="db-timeline-marker" style={{ left: pct }}>
                     <span className="db-timeline-label">{getDayLabel(steps, offset + i)}</span>
-                    {milestone
-                      ? (
-                          <button
-                            className={`db-timeline-diamond${milestoneDone ? " achieved" : ""}`}
-                            title={milestoneDone ? "Achieved" : "Mark achieved"}
-                            aria-label={`${milestoneDone ? "Unmark" : "Mark"} milestone achieved: ${milestone.title}`}
-                            onClick={() => toggleMilestone(milestone.id)}
-                          />
-                        )
-                      : <div className="db-timeline-dot" />}
+                    <button
+                      className={`db-timeline-step${isStepComplete(step) ? " complete" : ""}`}
+                      aria-label={`Open step ${step.order_index}: ${step.title}${isStepComplete(step) ? " (complete)" : ""}`}
+                      aria-expanded={expandedId === step.id}
+                      onClick={() => setExpandedId(step.id)}
+                    >{isStepComplete(step) ? "✓" : step.order_index}</button>
                   </div>
                 )
               })}
@@ -399,11 +302,12 @@ export default function ProjectDashboard({
                 const done = isStepComplete(step)
                 const active = step.id === expandedId
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={step.id}
                     className={`db-step-card${done ? " step-done" : ""}${active ? " step-active" : ""}`}
+                    aria-expanded={active}
                     onClick={() => {
-                      // Bug fix: locked card shows alert instead of expanding
                       if (locked) {
                         setLockAlert({ stepId: step.id, stepTitle: step.title, depNames: getBlockingDepNames(step) })
                         return
@@ -411,32 +315,11 @@ export default function ProjectDashboard({
                       setExpandedId((prev) => (prev === step.id ? null : step.id))
                     }}
                   >
-                    <div className="db-card-header">
-                      <h3 className="db-card-title">{step.title}</h3>
-                      <div className="db-card-actions">
-                        {locked ? (
-                          <button
-                            className="db-icon-btn db-lock-btn"
-                            title="Dependencies not complete"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setLockAlert({ stepId: step.id, stepTitle: step.title, depNames: getBlockingDepNames(step) })
-                            }}
-                          >🔒</button>
-                        ) : (
-                          <button
-                            className="db-icon-btn"
-                            title={active ? "Minimize" : "Expand"}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setExpandedId((prev) => (prev === step.id ? null : step.id))
-                            }}
-                          >{active ? "▲" : "▼"}</button>
-                        )}
-                      </div>
-                    </div>
-                    <p className="db-card-desc">{step.description}</p>
-                  </div>
+                    <span className="db-card-meta"><span>STEP {String(step.order_index).padStart(2, "0")}</span><span>{done ? "✓ Complete" : locked ? "Dependency pending" : "Ready"}</span></span>
+                    <span className="db-card-title">{step.title}</span>
+                    <span className="db-card-desc">{step.description}</span>
+                    <span className="db-card-footer">{active ? "Hide tasks" : "View tasks"}<span aria-hidden="true">{active ? "−" : "+"}</span></span>
+                  </button>
                 )
               })}
             </div>
@@ -444,6 +327,7 @@ export default function ProjectDashboard({
 
           <button
             className="db-arrow"
+            aria-label="Next steps"
             onClick={() => setOffset((o) => Math.min(steps.length - CARDS_PER_PAGE, o + 1))}
             disabled={offset + CARDS_PER_PAGE >= steps.length}
           >→</button>
@@ -451,14 +335,31 @@ export default function ProjectDashboard({
 
         {/* Task panel for expanded step */}
         {expandedStep && (
-          <div className="db-task-panel">
-            {expandedTasks.length === 0 ? (
+          <section className="db-task-panel" aria-label={`Tasks for ${expandedStep.title}`}><div className="db-section-heading"><h2>{expandedStep.title}</h2><span>{expandedTasks.filter((t) => t.status === "done").length} / {expandedTasks.length} tasks done</span></div>
+            {taskErrors[expandedStep.id] ? (
+              <div>
+                <p className="error-text" role="alert">
+                  Couldn’t load tasks. {taskErrors[expandedStep.id]}
+                </p>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => setTaskErrors((prev) => {
+                    const next = { ...prev }
+                    delete next[expandedStep.id]
+                    return next
+                  })}
+                >
+                  Retry tasks
+                </button>
+              </div>
+            ) : expandedTasks.length === 0 ? (
               <p style={{ color: "var(--muted)", margin: 0, fontSize: 15 }}>
-                {stepTasks[expandedStep.id] === undefined ? "Loading tasks…" : "No tasks yet for this step."}
+                {!loadedSteps.has(expandedStep.id) ? "Loading tasks…" : "No tasks yet for this step."}
               </p>
             ) : (
               expandedTasks.map((task, index) => {
-                const done = taskMap[task.id] === "done"
+                const done = task.status === "done"
                 return (
                   // Bug fix: onClick only on the checkbox, not the whole row
                   <div key={task.id} className={`db-task-item${done ? " task-done" : ""}`}>
@@ -471,6 +372,10 @@ export default function ProjectDashboard({
                     </div>
                     <button
                       className={`db-checkbox${done ? " checked" : ""}`}
+                      role="checkbox"
+                      aria-checked={done}
+                      aria-label={task.title}
+                      disabled={writesDisabled}
                       onClick={() => toggleTask(task.id)}
                     >{done && "✓"}</button>
                   </div>
@@ -483,20 +388,20 @@ export default function ProjectDashboard({
               <div className="db-task-actions" style={{ justifyContent: "space-between" }}>
                 <button
                   className="primary-button"
-                  style={{ background: "var(--green)", borderColor: "var(--green)" }}
+                  disabled={writesDisabled}
                   onClick={() => markStepDone(expandedStep)}
                 >
                   Mark step as complete
                 </button>
                 <button className="secondary-button" onClick={() => setChatStepId(expandedStep.id)}>
-                  Apply to chat
+                  Discuss this step
                 </button>
               </div>
             )}
             {!(expandedStep && allTasksDone(expandedStep) && !isStepMarkedDone(expandedStep)) && (
               <div className="db-task-actions">
                 <button className="primary-button" onClick={() => setChatStepId(expandedStep.id)}>
-                  Apply to chat
+                  Discuss this step
                 </button>
               </div>
             )}
@@ -508,15 +413,15 @@ export default function ProjectDashboard({
                 onClose={() => setChatStepId(null)}
               />
             )}
-          </div>
+          </section>
         )}
       </main>
 
       {/* Lock alert modal */}
       {lockAlert && (
-        <div className="db-modal-overlay" onClick={() => setLockAlert(null)}>
-          <div className="db-modal" onClick={(e) => e.stopPropagation()}>
-            <p className="db-modal-title">Step locked</p>
+        <dialog ref={lockDialog} className="db-modal" aria-labelledby="lock-title" onCancel={() => setLockAlert(null)}>
+          <div className="db-modal-content">
+            <h2 id="lock-title" className="db-modal-title">Complete dependencies first</h2>
             <p className="db-modal-body">
               You should complete{" "}
               <strong>{lockAlert.depNames.map((n) => `"${n}"`).join(", ")}</strong>{" "}
@@ -527,7 +432,7 @@ export default function ProjectDashboard({
               <button className="primary-button" onClick={proceedAnyway}>Proceed anyway</button>
             </div>
           </div>
-        </div>
+        </dialog>
       )}
     </div>
   )

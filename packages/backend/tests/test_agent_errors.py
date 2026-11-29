@@ -60,3 +60,21 @@ def test_empty_body_still_says_something():
 
 def test_success_response_raises_nothing():
     assert _raise_for_agent_error(_response(200, json_body={"ok": True})) is None
+
+
+@pytest.mark.parametrize('error,status', [(httpx.ReadTimeout('private'), 504), (httpx.ConnectError('private'), 503)])
+def test_agent_transport_failure_is_actionable_without_replaying(monkeypatch, error, status):
+    from app import agent_client
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(kwargs)
+        raise error
+
+    monkeypatch.setattr(httpx, 'post', fail)
+    with pytest.raises(HTTPException) as result:
+        agent_client._post('/agent/plan', json={})
+    assert result.value.status_code == status
+    assert 'private' not in result.value.detail
+    assert len(calls) == 1
+    assert calls[0]['timeout'].read == 90

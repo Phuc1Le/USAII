@@ -124,3 +124,33 @@ def test_all_prompt_builders_return_non_empty_strings():
     # "assistant" is mapped to Gemini's own "model" role at this boundary only
     assert [c.role for c in chat_prompt.contents] == ["user", "model", "user"]
     assert chat_prompt.contents[-1].parts[0].text == "What should I do next?"
+
+
+def test_chat_context_keeps_ids_for_tool_calls():
+    import json
+    from app.schemas import FocusedStepContext
+    step = StepContext(id='42', title='Build', description='API', status='todo',
+                       intended_start=None, intended_end=None)
+    body = ChatRequest(session_id='1', project_id='7', scope_type='step',
+        project_context=ProjectContext(idea='Demo', goal='Prototype', steps=[step]),
+        focused_step=FocusedStepContext(**step.model_dump(), tasks=[]), history=[], new_message='Help')
+    prompt = build_chat_prompt(body).system_instruction
+    context = json.loads(prompt.split('Project context:\n', 1)[1])
+    assert context['project_context']['steps'][0]['id'] == '42'
+    assert context['focused_step']['id'] == '42'
+    for tool in ['retrieve_step', 'retrieve_milestones', 'query_decisions', 'web_search']:
+        assert tool + ':' in prompt
+    assert 'never invent an ID' in prompt
+    assert 'All four tools are read-only' in prompt
+
+
+def test_task_context_reaches_prompt():
+    import json
+    body = GenerateTasksRequest(step_title='Build', step_description='API', project_idea='Demo',
+        project_goal='Local prototype', intended_start='2026-11-05', intended_end='2026-11-07',
+        decisions=['Use SQLite'])
+    prompt = build_tasks_prompt(body)
+    context = json.loads(prompt.split('Input payload:', 1)[1])
+    assert context['project_goal'] == 'Local prototype'
+    assert context['intended_end'] == '2026-11-07'
+    assert context['decisions'] == ['Use SQLite']

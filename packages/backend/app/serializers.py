@@ -23,7 +23,7 @@ def serialize_step(s: models.Step) -> schemas.Step:
         intended_start=s.intended_start,
         intended_end=s.intended_end,
         depends_on=[str(d.depends_on_step_id) for d in s.dependencies],
-        tasks=[serialize_task(t) for t in s.tasks],
+        tasks=[serialize_task(t) for t in sorted(s.tasks, key=lambda t: (t.order_index, t.id))],
     )
 
 
@@ -45,7 +45,7 @@ def serialize_project(p: models.Project) -> schemas.Project:
         idea=p.idea,
         goal=p.goal or "",
         status=p.status,
-        steps=[serialize_step(s) for s in p.steps],
+        steps=[serialize_step(s) for s in sorted(p.steps, key=lambda s: (s.order_index, s.id))],
         milestones=[serialize_milestone(m) for m in p.milestones],
     )
 

@@ -6,5 +6,6 @@ export type IntakeStep =
   | "thinking"
   | "clarify"
   | "goalThinking"
+  | "goalError"
   | "goals"
   | "projectThinking"

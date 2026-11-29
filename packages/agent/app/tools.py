@@ -12,12 +12,11 @@ from app.schemas import (
 
 SERP_API_URL = "https://serpapi.com/search"
 
+class ToolUnavailableError(Exception):
+    """A tool cannot run because its service is unavailable."""
 async def web_search(query: str, num_results: int = 5) -> WebSearchResult:
     if not SERP_API_KEY:
-        raise RuntimeError(
-            "SERP_API_KEY is not set — web search is unavailable. "
-            "Set it in the root .env to enable this tool."
-        )
+        raise ToolUnavailableError("Web search is not configured.")
     params = {
         "engine": "google",
         "q": query,
@@ -28,7 +27,8 @@ async def web_search(query: str, num_results: int = 5) -> WebSearchResult:
         response = await client.get(SERP_API_URL, params=params)
         response.raise_for_status()
         data = response.json()
-
+    if data.get("error"):
+        raise ToolUnavailableError("The search provider could not complete the search.")
     organic = data.get("organic_results", [])[:num_results]
     return WebSearchResult(
         query=query,
@@ -52,13 +52,16 @@ def _internal_headers() -> dict[str, str]:
     return {"X-Internal-Token": INTERNAL_API_TOKEN} if INTERNAL_API_TOKEN else {}
 
 
-async def retrieve_step(step_id: str) -> FocusedStepContext:
+async def retrieve_step(step_id: str, *, project_id: str) -> FocusedStepContext:
     async with httpx.AsyncClient(timeout=10.0, headers=_internal_headers()) as client:
-        response = await client.get(f"{BACKEND_URL}/internal/steps/{step_id}")
+        response = await client.get(
+            f"{BACKEND_URL}/internal/steps/{step_id}", params={"project_id": project_id},
+        )
         response.raise_for_status()
         data = response.json()
 
     return FocusedStepContext(
+        id=step_id,
         title=data["title"],
         description=data["description"],
         status=data["status"],
@@ -86,7 +89,8 @@ async def retrieve_milestones(project_id: str) -> list[MilestoneContext]:
     ]
 
 async def query_decisions(project_id: str, query: str, limit: int = 5) -> DecisionSearchResult:
-    async with httpx.AsyncClient(timeout=10.0, headers=_internal_headers()) as client:
+    # The backend may spend up to 90s waiting for embedding retries.
+    async with httpx.AsyncClient(timeout=httpx.Timeout(100.0, connect=10.0), headers=_internal_headers()) as client:
         response = await client.get(
             f"{BACKEND_URL}/internal/decisions/search",
             params={"project_id": project_id, "query": query, "limit": limit},

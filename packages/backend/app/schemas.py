@@ -1,7 +1,9 @@
 # packages/backend/app/schemas.py
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import Literal
+from datetime import date, timedelta
+from pydantic import model_validator
 
 # ── Tasks ────────────────────────────────────────────────────────
 
@@ -171,6 +173,35 @@ class PlanResponse(BaseModel):
     steps: list[StepPlan]
     milestones: list[MilestonePlan]
 
+    @model_validator(mode="after")
+    def validate_plan(self):
+        if not self.steps:
+            raise ValueError("Plan must contain at least one step")
+        indices = [step.order_index for step in self.steps]
+        if len(set(indices)) != len(indices) or any(index < 1 for index in indices):
+            raise ValueError("Step indices must be unique positive integers")
+        for step in self.steps:
+            if not step.title.strip():
+                raise ValueError("Step titles must not be blank")
+            start = date.fromisoformat(step.intended_start)
+            end = date.fromisoformat(step.intended_end)
+            if start.isoformat() != step.intended_start or end.isoformat() != step.intended_end or end < start:
+                raise ValueError("Step dates must be YYYY-MM-DD with end on or after start")
+            if len(set(step.depends_on)) != len(step.depends_on):
+                raise ValueError("Dependencies must not repeat")
+            if any(dep not in indices or dep >= step.order_index for dep in step.depends_on):
+                raise ValueError("Dependencies must reference earlier steps")
+        for milestone in self.milestones:
+            if not milestone.title.strip() or milestone.after_step_index not in indices:
+                raise ValueError("Milestones need a title and an existing step")
+        return self
+
+    def validate_window(self, days: int, today: date) -> None:
+        deadline = today + timedelta(days=days)
+        if any(not today <= date.fromisoformat(step.intended_start) <= date.fromisoformat(step.intended_end) <= deadline for step in self.steps):
+            raise ValueError("Plan dates fall outside the requested time window")
+
+
 class PlanRequest(BaseModel):
     category: str | None = None
     description: str | None = None
@@ -192,6 +223,13 @@ class RegisterRequest(BaseModel):
     # 8 is a floor, not a policy — long enough to rule out "1234", short enough
     # not to push people towards writing it down
     password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("password")
+    @classmethod
+    def password_fits_bcrypt(cls, password: str) -> str:
+        if len(password.encode("utf-8")) > 72:
+            raise ValueError("Password must be at most 72 UTF-8 bytes; some characters use multiple bytes")
+        return password
 
 
 class LoginRequest(BaseModel):

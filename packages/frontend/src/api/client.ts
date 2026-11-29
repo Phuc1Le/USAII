@@ -1,4 +1,9 @@
-const BASE_URL = "http://localhost:8000/api/v1"
+// Browser-facing URL, shared by regular requests and the chat stream.
+// Production defaults to a same-origin API behind the deployment's proxy.
+const BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL?.trim() ||
+  (import.meta.env.DEV ? "http://localhost:8000/api/v1" : "/api/v1")
+).replace(/\/+$/, "")
 
 const CLIENT_KEY_STORAGE = "zero-to-one:client-key"
 const TOKEN_STORAGE = "zero-to-one:token"
@@ -94,11 +99,16 @@ function defaultHeaders(): Record<string, string> {
   return headers
 }
 
+export type ToolEvent =
+  | { type: "tool_start"; call_id: string; name: string }
+  | { type: "tool_end"; call_id: string; name: string; status: "success" | "error" | "cancelled"; code?: string | null }
+
 type StreamChatOptions = {
   content: string
   signal?: AbortSignal
   onToken: (token: string) => void
   onDecision?: () => void
+  onToolEvent?: (event: ToolEvent) => void
 }
 
 // The server's own explanation lives in the response body (FastAPI puts it in
@@ -110,7 +120,10 @@ async function apiError(res: Response): Promise<Error> {
     const body = await res.text()
     try {
       const parsed = JSON.parse(body)
-      detail = typeof parsed?.detail === "string" ? parsed.detail : body
+      detail = typeof parsed?.detail === "string" ? parsed.detail
+        : Array.isArray(parsed?.detail)
+          ? parsed.detail.map((error: { msg?: string }) => error.msg || "Invalid input").join("; ")
+          : body
     } catch {
       detail = body
     }
@@ -123,7 +136,8 @@ async function apiError(res: Response): Promise<Error> {
 
 export async function apiFetch<T>(
   path: string,
-  options?: RequestInit
+  options?: RequestInit,
+  recoverSession = true,
 ): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`, {
     ...options,
@@ -131,7 +145,7 @@ export async function apiFetch<T>(
     // silently drop Content-Type (and now the identity header) instead of adding to it
     headers: { ...defaultHeaders(), ...options?.headers },
   })
-  if (res.status === 401) handleUnauthorized()
+  if (res.status === 401 && recoverSession) handleUnauthorized()
   if (!res.ok) throw await apiError(res)
   return res.json()
 }
@@ -154,7 +168,7 @@ export async function login(email: string, password: string): Promise<AuthUser> 
   const res = await apiFetch<TokenResponse>("/auth/login", {
     method: "POST",
     body: JSON.stringify({ email, password }),
-  })
+  }, false) // Invalid login credentials must not reset the current identity.
   return saveSession(res)
 }
 
@@ -164,7 +178,7 @@ export async function fetchMe(): Promise<AuthUser> {
 
 export async function streamChat(
   sessionId: string,
-  { content, signal, onToken, onDecision }: StreamChatOptions,
+  { content, signal, onToken, onDecision, onToolEvent }: StreamChatOptions,
 ): Promise<void> {
   const res = await fetch(`${BASE_URL}/chat/sessions/${sessionId}/messages`, {
     method: "POST",
@@ -194,16 +208,19 @@ export async function streamChat(
         const payload = line.slice(6)
         if (payload === "[DONE]") return
 
-        try {
-          const parsed = JSON.parse(payload) as { content?: string; decision?: boolean }
-          if (parsed.content) onToken(parsed.content)
-          else if (parsed.decision) onDecision?.()
-        } catch {
-          onToken(payload)
+        const parsed = JSON.parse(payload) as { content?: string; decision?: boolean; error?: string; type?: string; call_id?: string; name?: string; status?: string }
+        if (parsed.error) throw new Error(parsed.error)
+        if (parsed.type === "tool_start" || parsed.type === "tool_end") {
+          if (typeof parsed.call_id !== "string" || typeof parsed.name !== "string") continue
+          if (parsed.type === "tool_end" && !["success", "error", "cancelled"].includes(parsed.status ?? "")) continue
+          onToolEvent?.(parsed as ToolEvent)
+          continue
         }
+        if (parsed.content) onToken(parsed.content)
+        else if (parsed.decision) onDecision?.()
       }
     }
 
-    if (done) break
+    if (done) throw new Error("Chat was interrupted. Please try again.")
   }
 }

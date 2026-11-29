@@ -2,7 +2,6 @@ import { useState } from "react"
 import { useMutation } from "@tanstack/react-query"
 
 import { login, register, type AuthUser } from "../../api/client"
-import Starfield from "../intake/components/Starfield"
 import "../intake/IntakeFlow.css"
 import "./AuthPanel.css"
 
@@ -21,7 +20,6 @@ function errorText(error: unknown): string {
   const message = error instanceof Error && error.message ? error.message : ""
   if (!message) return "Something went wrong. Please try again."
   if (message.startsWith("409")) return "That email is already registered. Try signing in instead."
-  if (message.startsWith("422")) return "Check the email format, and use at least 8 characters for the password."
   // strip the status code prefix apiError adds; the sentence after it is the real message
   return message.replace(/^\d{3}:\s*/, "")
 }
@@ -51,7 +49,6 @@ export default function AuthPanel({ onSignedIn, onCancel }: AuthPanelProps) {
 
   return (
     <main className="idea-shell">
-      <Starfield />
       <section className="hero-stage">
         <form
           className="form-panel auth-panel"
@@ -94,7 +91,7 @@ export default function AuthPanel({ onSignedIn, onCancel }: AuthPanelProps) {
             />
           </label>
 
-          {authMutation.isError && <p className="error-text">{errorText(authMutation.error)}</p>}
+          {authMutation.isError && <p className="error-text" role="alert">{errorText(authMutation.error)}</p>}
 
           <div className="panel-actions">
             <button type="button" className="secondary-button" onClick={onCancel}>

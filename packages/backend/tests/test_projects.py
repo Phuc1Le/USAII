@@ -3,7 +3,8 @@
 import pytest
 from fastapi import HTTPException
 
-from app import agent_client, schemas
+from app import agent_client, schemas, crud, models, main
+from app.database import SessionLocal
 
 
 def test_create_project_returns_plan(client, project_payload):
@@ -81,3 +82,49 @@ def test_clarifying_answers_are_saved_as_decisions(client, project_payload):
 
 def test_get_missing_project_is_404(client):
     assert client.get("/api/v1/projects/999999").status_code == 404
+
+
+@pytest.mark.parametrize('stage', ['save_decision', 'create_steps_from_plan', 'create_milestones_from_plan'])
+def test_creation_failure_rolls_back_all_rows_and_retry_succeeds(client, project_payload, monkeypatch, stage):
+    tables = [models.Project, models.Decision, models.Step, models.StepDependency, models.Milestone]
+
+    def counts():
+        with SessionLocal() as db:
+            return [db.query(model).count() for model in tables]
+
+    before = counts()
+    original = getattr(crud, stage)
+    embedded = []
+    monkeypatch.setattr(main, '_embed_decision_in_background', embedded.append)
+
+    def fail_after_write(*args, **kwargs):
+        original(*args, **kwargs)
+        raise HTTPException(status_code=503, detail='Injected persistence failure')
+
+    payload = {**project_payload, 'clarifying_answers': [{'question': 'Audience?', 'answer': 'Students'}]}
+    monkeypatch.setattr(crud, stage, fail_after_write)
+    assert client.post('/api/v1/projects', json=payload).status_code == 503
+    assert counts() == before
+    assert embedded == []
+
+    monkeypatch.setattr(crud, stage, original)
+    response = client.post('/api/v1/projects', json=payload)
+    assert response.status_code == 201, response.text
+    assert counts() == [n + delta for n, delta in zip(before, [1, 1, 3, 2, 1])]
+    assert len(embedded) == 1
+
+
+def test_database_constraint_failure_rolls_back_creation(client, project_payload, monkeypatch):
+    from sqlalchemy.exc import IntegrityError
+    original = agent_client.generate_plan
+
+    def duplicate_dependency(body):
+        plan = original(body)
+        plan.steps[1].depends_on = [1, 1]
+        return plan
+
+    before = client.get('/api/v1/projects').json()
+    monkeypatch.setattr(agent_client, 'generate_plan', duplicate_dependency)
+    with pytest.raises(IntegrityError):
+        client.post('/api/v1/projects', json=project_payload)
+    assert client.get('/api/v1/projects').json() == before

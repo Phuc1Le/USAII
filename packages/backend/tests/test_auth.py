@@ -9,6 +9,24 @@ from app.database import session_scope
 CREDS = {"email": "alice@example.com", "password": "correct horse battery"}
 
 
+@pytest.mark.parametrize("password", ["a" * 73, "\u00e9" * 37])
+def test_registration_rejects_passwords_exceeding_bcrypt_bytes(anon_client, password):
+    res = anon_client.post("/api/v1/auth/register", json={
+        "email": "too-long@example.com", "password": password,
+    })
+    assert res.status_code == 422
+    assert "72 UTF-8 bytes" in res.json()["detail"][0]["msg"]
+
+
+@pytest.mark.parametrize("password", ["a" * 72, "\u00e9" * 36])
+def test_password_at_bcrypt_byte_limit_can_register_and_login(anon_client, password):
+    email = f"boundary-{ord(password[0])}@example.com"
+    credentials = {"email": email, "password": password}
+    res = anon_client.post("/api/v1/auth/register", json=credentials)
+    assert res.status_code == 201, res.text
+    assert anon_client.post("/api/v1/auth/login", json=credentials).status_code == 200
+
+
 def _auth(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 

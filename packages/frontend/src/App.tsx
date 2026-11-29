@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import type { Project } from "./api"
 import {
   apiFetch,
@@ -111,6 +111,16 @@ export default function App() {
     sessionStorage.setItem(SELECTED_KEY, JSON.stringify(p))
   }
 
+  const handleProjectsUpdated = useCallback((fetched: Project[]) => {
+    setProjects(fetched)
+    sessionStorage.setItem(PROJECTS_KEY, JSON.stringify(fetched))
+    setSelectedProject((current) => {
+      const next = fetched.find((p) => p.id === current?.id) ?? fetched[0] ?? null
+      sessionStorage.setItem(SELECTED_KEY, JSON.stringify(next))
+      return next
+    })
+  }, [])
+
   function handleSignedIn(signedIn: AuthUser) {
     setUser(signedIn)
     // Registering keeps this browser's projects, but signing in as someone else
@@ -131,7 +141,11 @@ export default function App() {
   }
 
   const accountBar = (
-    <div className="account-bar">
+    <header className="app-header">
+      <a className="skip-link" href="#main-content">Skip to content</a>
+      <a className="brand" href="/home"><span className="brand-mark" aria-hidden="true">s</span>stella<span className="brand-context">/ project planning</span></a>
+      <nav className="account-bar" aria-label="Main navigation">
+      <button type="button" aria-current={path === "/dashboard" ? "page" : undefined} onClick={() => navigate("/dashboard")}>Workspace</button>
       {user ? (
         <>
           <span>{user.email ?? user.display_name}</span>
@@ -144,7 +158,8 @@ export default function App() {
           Sign in
         </button>
       )}
-    </div>
+      </nav>
+    </header>
   )
 
   if (path === "/dashboard") {
@@ -156,6 +171,7 @@ export default function App() {
           projects={projects}
           selectedProject={selectedProject}
           onSelectProject={handleSelectProject}
+          onProjectsUpdated={handleProjectsUpdated}
           onBackHome={() => navigate("/home")}
         />
       </>

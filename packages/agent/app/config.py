@@ -3,12 +3,10 @@ import os
 from dotenv import load_dotenv
 
 
-try:
-    REPO_ROOT = Path(__file__).resolve().parents[3]
-    load_dotenv(REPO_ROOT / ".env")
-except IndexError:
-    pass
-load_dotenv()
+# Same precedence as the backend: process > service-local .env > root .env.
+load_dotenv(Path(__file__).resolve().parents[1] / '.env')
+if len(Path(__file__).resolve().parents) > 3:
+    load_dotenv(Path(__file__).resolve().parents[3] / '.env')
 
 GEMINI_API_KEY = ""
 SERP_API_KEY = ""

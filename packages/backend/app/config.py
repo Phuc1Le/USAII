@@ -1,10 +1,25 @@
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+from sqlalchemy.engine import URL
 
-load_dotenv()
+# Process/container environment wins, then service-local overrides, then root.
+load_dotenv(Path(__file__).resolve().parents[1] / '.env')
+if len(Path(__file__).resolve().parents) > 3:
+    load_dotenv(Path(__file__).resolve().parents[3] / '.env')
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./app.db")
+if os.environ.get("POSTGRES_HOST"):
+    # Compose supplies separate credentials, avoiding duplicated passwords and
+    # handling reserved URL characters (e.g. @, :, /, %) correctly.
+    DATABASE_URL = URL.create(
+        "postgresql+psycopg2",
+        username=os.environ.get("POSTGRES_USER", "postgres"),
+        password=os.environ.get("POSTGRES_PASSWORD", ""),
+        host=os.environ["POSTGRES_HOST"],
+        port=int(os.environ.get("POSTGRES_PORT", "5432")),
+        database=os.environ.get("POSTGRES_DB", "usaii"),
+    ).render_as_string(hide_password=False)
 AGENT_URL = os.environ.get("AGENT_URL", "http://localhost:8001")
 USE_MOCK_AGENT = os.environ.get("USE_MOCK_AGENT", "").lower() == "true"
 CHAT_SUMMARY_TRIGGER = int(os.environ.get("CHAT_SUMMARY_TRIGGER", "6"))

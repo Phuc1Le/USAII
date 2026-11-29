@@ -24,8 +24,8 @@ def create_project(db: Session, body: schemas.CreateProjectRequest, user_id: int
         status="active",
     )
     db.add(project)
-    db.commit()
-    db.refresh(project)
+    # Project creation commits once after saving the entire plan.
+    db.flush()
     return project
 
 
@@ -105,9 +105,7 @@ def create_steps_from_plan(
         db.add(db_step)
         db_steps.append(db_step)
 
-    db.commit()
-    for s in db_steps:
-        db.refresh(s)
+    db.flush()
 
     # second pass: wire up dependencies now that all steps have real ids
     # agent uses order_index to refer to steps; we need real db ids
@@ -122,7 +120,7 @@ def create_steps_from_plan(
                     depends_on_step_id=dep_id,
                 ))
 
-    db.commit()
+    db.flush()
     return db_steps
 
 def get_owned_step(db: Session, step_id: int, user_id: int) -> models.Step | None:
@@ -146,11 +144,10 @@ def get_owned_step(db: Session, step_id: int, user_id: int) -> models.Step | Non
     )
 
 
-def get_step(db: Session, step_id: int) -> models.Step | None:
-    # unscoped on purpose: only /internal/* uses this, and that is gated by the
-    # shared agent token instead — see require_internal_token in main.py
+def get_step(db: Session, step_id: int, project_id: int) -> models.Step | None:
+    # Service authentication does not replace project scoping.
     step = (db.query(models.Step)
-            .filter(models.Step.id == step_id)
+            .filter(models.Step.id == step_id, models.Step.project_id == project_id)
             .options(
                 selectinload(models.Step.tasks),
                 selectinload(models.Step.dependencies),
@@ -185,7 +182,7 @@ def create_milestones_from_plan(
         db.add(db_milestone)
         db_milestones.append(db_milestone)
 
-    db.commit()
+    db.flush()
     return db_milestones
 
 def get_milestones(db: Session, project_id: int) -> list[models.Milestone]:
@@ -253,6 +250,7 @@ def update_step(
         return None
     if body.status is not None:
         step.status = body.status
+        _set_step_milestones(db, step.id, body.status == "done")
     db.commit()
     db.refresh(step)
     return step
@@ -283,13 +281,29 @@ def update_task(
     )
     if not task:
         return None
-    if body.status is not None:
+    if body.status is not None and body.status != task.status:
         task.status = body.status
+        # Flush before querying siblings: this session has autoflush disabled.
+        db.flush()
+        tasks = get_tasks_for_step(db, task.step_id)
+        all_done = bool(tasks) and all(t.status == "done" for t in tasks)
+        if not all_done and task.step.status == "done":
+            task.step.status = "in_progress"
+        _set_step_milestones(db, task.step_id, all_done)
     if body.title is not None:
         task.title = body.title
     db.commit()
     db.refresh(task)
     return task
+
+
+def _set_step_milestones(db: Session, step_id: int, achieved: bool) -> None:
+    """Stage milestone changes in the caller's task/step transaction."""
+    for milestone in db.query(models.Milestone).filter(models.Milestone.step_id == step_id).all():
+        if achieved:
+            milestone.achieved_at = milestone.achieved_at or datetime.now(timezone.utc)
+        else:
+            milestone.achieved_at = None
 
 
 # ── Chat ──────────────────────────────────────────────────────────
@@ -355,10 +369,13 @@ def save_message(
     return msg
 
 
-def save_decision(db: Session, project_id: int, content: str) -> models.Decision:
+def save_decision(db: Session, project_id: int, content: str, *, commit: bool = True) -> models.Decision:
     decision = models.Decision(project_id=project_id, content=content)
     db.add(decision)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return decision
 
 

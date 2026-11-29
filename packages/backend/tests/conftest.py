@@ -16,7 +16,10 @@ if _TEST_DB.exists():
     _TEST_DB.unlink()
 
 os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB.as_posix()}"
+os.environ["POSTGRES_HOST"] = ""  # Never select the developer's Docker database.
 os.environ["USE_MOCK_AGENT"] = "true"
+os.environ["INTERNAL_API_TOKEN"] = ""
+os.environ["JWT_SECRET"] = "test-only-signing-secret-not-for-deployment"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
