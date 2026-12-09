@@ -107,6 +107,38 @@ usage monitoring, and application-state consistency. Future learning work includ
 a fixed evaluation dataset for plan quality and tool selection. This repository
 is a hackathon demo, not a production deployment template.
 
+### Learning work in progress
+
+As of December 8, 2026, the following changes have been implemented locally.
+This documentation-only update does **not** publish their code; the branch's
+demo implementation still uses the existing text-based chat history.
+
+- **Chat retry protection:** an optional, session-scoped `request_id` and durable
+  receipt prevent repeat execution of the same request. Completed responses are
+  replayed; running or uncertain requests, and IDs reused with different content,
+  return 409. Ownership is checked before replay. The browser reuses pending IDs
+  within the mounted chat panel, but does not retain them across reloads. This
+  does not cover project creation, clients without IDs, or exactly-once billing.
+- **Native conversation storage:** serialization helpers preserve Pydantic AI
+  messages, including tool calls, results, and their matching IDs. A new
+  `native_chat_turns` table stores each completed run separately from visible
+  chat messages. The agent sends an internal `native_turn` SSE event; the backend
+  consumes it without forwarding it to the browser. The visible answer,
+  extracted decisions, and native turn are saved in one transaction. The user
+  message and request receipt are handled separately. Mock chat bypasses native
+  history storage.
+- **Agent test organization:** automated tests now live locally under
+  `packages/agent/tests/`, with live API scripts isolated in `tests/manual/` and
+  excluded from pytest collection. Automated tests use fake credentials and
+  block Pydantic AI model requests.
+
+Native history is not yet loaded into subsequent agent runs. The next learning
+step is to select recent complete turns within a token budget and replay them
+without splitting tool-call/result pairs or reusing stale project instructions.
+The last focused check passed 12 agent tests and 7 backend chat tests; two backend
+test streams still need the newly required native-history event. End-to-end
+verification of the new persistence path remains pending.
+
 ## Prerequisites
 
 - **Python** 3.12 (matches Docker; the pinned PostgreSQL driver does not provide a Windows Python 3.14 wheel)
@@ -133,12 +165,25 @@ Start Docker Desktop before running Compose. In PowerShell, use
 configured `.env`. Choose a `GEMINI_MODEL` available to your API key; the example
 value is a configuration default, not a guarantee of account access.
 
+To start an already-built demo without rebuilding images:
+
+```bash
+docker compose --profile ai up -d --no-build
+```
+
+This requires existing images and does not copy local source edits into them.
+Compose can still apply changed environment settings when recreating containers.
+
 After code changes, rebuild the affected services (a restart alone does not copy
 new source into these images):
 
 ```bash
 docker compose --profile ai up -d --build agent backend frontend
 ```
+
+When testing the local native-history changes, rebuild both agent and backend
+together: the backend requires the new internal event from the agent. The new
+database tables are created by startup migrations.
 
 Refresh the browser after rebuilding. For a local smoke test:
 
@@ -167,7 +212,7 @@ This route gives you PostgreSQL, which the manual route does not — decision se
 Stop with:
 
 ```bash
-docker compose down
+docker compose --profile ai down
 ```
 
 ## Running manually
@@ -337,10 +382,17 @@ They run against a throwaway SQLite database with `USE_MOCK_AGENT`, so they need
 
 ```bash
 cd packages/agent
-python -m pytest test_prompts.py  # prompt builders
+python -m pytest test_prompts.py  # prompt builders in the published demo code
 ```
 
-`packages/agent/test_tools.py`, `test_react.py`, and `test_react_step4.py` are manual scripts rather than pytest — they make real Gemini and API calls to check the agent's tool selection, which a mock cannot verify. Run them with `python <file>` while the services are up.
+In the published demo code, `packages/agent/test_tools.py`, `test_react.py`, and
+`test_react_step4.py` are manual scripts that make real Gemini and API calls.
+They consume API quota and require running services.
+
+In the local test reorganization described above, run `python -m pytest` from
+`packages/agent` for the automated suite. Live scripts have moved to
+`tests/manual/`; instructions are in the local `tests/README.md`. Those files
+will be published with the implementation changes.
 
 ## API Documentation
 
