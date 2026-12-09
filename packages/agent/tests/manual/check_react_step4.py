@@ -5,16 +5,15 @@
 # (all four tools, RunContext-scoped deps, tool_calls_limit cap) to check
 # tool selection and cap behavior, which isn't something a mock can test.
 #
-# Requires the backend running locally against sqlite with a seeded project:
-#   cd packages/backend
-#   rm -f app.db && DATABASE_URL="sqlite:///./app.db" .venv/Scripts/python.exe -m uvicorn app.main:app --port 8000
-# and BACKEND_URL=http://localhost:8000 set in root .env.
+# Requires a running backend and existing project/step IDs matching the examples.
+# Set BACKEND_URL=http://localhost:8000 for a manually running backend.
 #
-# Run: python test_react_step4.py
+# Run from packages/agent: python -m tests.manual.check_react_step4
 
 import asyncio
 
-from app.react import build_agent, run_chat, ChatDeps, to_pydantic_history
+from app.react import build_agent, stream_chat, ChatDeps, to_pydantic_history
+from fastapi import HTTPException
 from app.schemas import ChatMessage
 
 SYSTEM_INSTRUCTION = """
@@ -47,12 +46,14 @@ CASES = [
 async def run_case(agent, question: str, note: str):
     print(f"Q: {question}")
     print(f"   {note}")
-    output = await run_chat(
-        agent,
-        question,
-        deps=DEPS,
-        message_history=to_pydantic_history([]),
-    )
+    output = ''
+    try:
+        async for event in stream_chat(agent, question, deps=DEPS, message_history=to_pydantic_history([])):
+            output += event.get('content', '')
+            if event.get('type'):
+                print(event)
+    except HTTPException as exc:
+        print(f'Run failed ({exc.status_code}): {exc.detail}')
     print(f"   answer: {output[:250]}")
     print()
 
@@ -61,7 +62,7 @@ async def main():
     for question, note in CASES:
         agent = build_agent(SYSTEM_INSTRUCTION)
         await run_case(agent, question, note)
-        await asyncio.sleep(13)  # stay under free-tier 5 req/min
+        await asyncio.sleep(13)  # A pause, not a guarantee of staying within provider quota.
 
 
 if __name__ == "__main__":

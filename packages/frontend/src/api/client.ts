@@ -105,6 +105,7 @@ export type ToolEvent =
 
 type StreamChatOptions = {
   content: string
+  requestId?: string
   signal?: AbortSignal
   onToken: (token: string) => void
   onDecision?: () => void
@@ -178,12 +179,12 @@ export async function fetchMe(): Promise<AuthUser> {
 
 export async function streamChat(
   sessionId: string,
-  { content, signal, onToken, onDecision, onToolEvent }: StreamChatOptions,
+  { content, requestId = crypto.randomUUID(), signal, onToken, onDecision, onToolEvent }: StreamChatOptions,
 ): Promise<void> {
   const res = await fetch(`${BASE_URL}/chat/sessions/${sessionId}/messages`, {
     method: "POST",
     headers: defaultHeaders(),
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, request_id: requestId }),
     signal,
   })
 

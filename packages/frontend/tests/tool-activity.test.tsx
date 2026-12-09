@@ -8,6 +8,24 @@ afterEach(() => { cleanup(); vi.clearAllMocks() })
 
 const step = { id: 's', title: 'Scope', description: '', status: 'todo' as const, order_index: 1, intended_start: null, intended_end: null, depends_on: [], tasks: [] }
 
+it('reuses the request ID when retrying a lost reply', async () => {
+  Element.prototype.scrollIntoView = vi.fn()
+  vi.mocked(apiFetch).mockResolvedValue({ id: 'retry-session', messages: [{ role: 'assistant', content: 'Ready' }] })
+  vi.mocked(streamChat).mockRejectedValueOnce(new Error('Connection lost'))
+    .mockImplementationOnce(async (_id, opts) => { opts.onToken('Recovered') })
+  render(<ChatPanel projectId="p" step={step} tasks={[]} onClose={vi.fn()} />)
+  await screen.findByText('Ready')
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Hello' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry unanswered message' }))
+  await screen.findByText('Recovered')
+  const calls = vi.mocked(streamChat).mock.calls
+  expect(calls[0][1].requestId).toBeTruthy()
+  expect(calls[1][1].requestId).toBe(calls[0][1].requestId)
+  expect(calls[1][1].content).toBe('Hello')
+  expect(screen.getAllByText('Hello')).toHaveLength(1)
+})
+
 it('keeps the opening stream alive when tasks arrive', async () => {
   Element.prototype.scrollIntoView = vi.fn()
   vi.mocked(apiFetch).mockResolvedValue({ id: 'fresh-session', messages: [] })

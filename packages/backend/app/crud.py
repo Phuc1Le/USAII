@@ -356,6 +356,8 @@ def save_message(
     session_id: int,
     role: str,
     content: str,
+    *,
+    commit: bool = True,
 ) -> models.ChatMessage:
 
     msg = models.ChatMessage(
@@ -364,11 +366,28 @@ def save_message(
         content=content,
     )
     db.add(msg)
-    db.commit()
-    db.refresh(msg)
+    if commit:
+        db.commit()
+        db.refresh(msg)
+    else:
+        db.flush()
     return msg
 
-
+def save_native_turn(
+    db: Session,
+    session_id: int,
+    request_id: str,
+    messages_json: str,
+) -> models.NativeChatTurn:
+    turn = models.NativeChatTurn(
+        session_id=session_id,
+        request_id=request_id,
+        messages_json=messages_json,
+        format_version=1,
+    )
+    db.add(turn)
+    db.flush()
+    return turn
 def save_decision(db: Session, project_id: int, content: str, *, commit: bool = True) -> models.Decision:
     decision = models.Decision(project_id=project_id, content=content)
     db.add(decision)

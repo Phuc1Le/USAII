@@ -3,11 +3,11 @@
 # Manual verification script, NOT pytest (same convention as test_tools.py) —
 # it makes real Gemini calls (and possibly real SerpApi calls) to check the
 # model's tool-selection judgment, which isn't something a mock can test.
-# Run: python test_react.py
+# Run from packages/agent: python -m tests.manual.check_react
 
 import asyncio
 
-from app.react import build_agent, to_pydantic_history
+from app.react import build_agent, to_pydantic_history, ChatDeps
 from app.schemas import ChatMessage
 
 SYSTEM_INSTRUCTION = """
@@ -39,7 +39,7 @@ CASES = [
 
 async def run_case(question: str, note: str):
     agent = build_agent(SYSTEM_INSTRUCTION)
-    result = await agent.run(question, message_history=to_pydantic_history(FABRICATED_HISTORY))
+    result = await agent.run(question, deps=ChatDeps(project_id='1'), message_history=to_pydantic_history(FABRICATED_HISTORY))
 
     tool_called = any(
         type(part).__name__ == "ToolCallPart"

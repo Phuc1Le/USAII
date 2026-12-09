@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 import httpx
-
+from uuid import uuid4
 from app.database import init_db, get_db, session_scope, engine
 from app.config import (
     AGENT_URL,
@@ -430,6 +430,18 @@ def send_message(
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    from app.chat_requests import claim, remember
+    request_id = body.request_id
+    if request_id is not None:
+        if not request_id or len(request_id) > 64:
+            raise HTTPException(422, 'Request ID must contain 1 to 64 characters.')
+        replay = claim(session_id, request_id, body.content)
+        if replay is not None:
+            return replay
+
+    def track_response(response):
+        return remember(response, session_id, request_id) if request_id else response
+
     # save user message
     crud.save_message(db, session_id, "user", body.content)
 
@@ -449,7 +461,7 @@ def send_message(
                 yield f"data: {json.dumps({'content': word})}\n\n"
             crud.save_message(db, session_id, "assistant", full_response)
             yield "data: [DONE]\n\n"
-        return StreamingResponse(mock_stream(), media_type="text/event-stream")
+        return track_response(StreamingResponse(mock_stream(), media_type="text/event-stream"))
 
     # real agent call — assemble context then stream
     project = session.project
@@ -530,42 +542,39 @@ def send_message(
         return bool(decision_re.match(text.strip()))
 
     project_id = project.id
-
-    def persist_turn(visible_response: str, full_response: str) -> bool:
-        """Save the assistant turn and any decisions it declared.
-
-        Runs on its own DB session: the request's session belongs to the
-        request/response cycle, and this runs from inside the streaming body —
-        after the agent has confirmed a complete response.
-        """
-        if not visible_response.strip() and not full_response.strip():
-            return False
-
-        decision_saved = False
+    native_request_id = request_id or uuid4().hex
+    def persist_turn(visible_response: str, full_response: str, messages_json: str) -> bool:
+        """Save the answer, decisions, and native history together."""
+        if not visible_response.strip():
+            raise ValueError("Agent completed without a visible answer")
+        decoded = json.loads(messages_json)
+        if not isinstance(decoded, list) or not decoded:
+            raise ValueError("Native history must contain a non-empty list")
+        decision_ids: list[int] = []
         with session_scope() as own_db:
-            # persist only what the user saw — DECISION lines are structured data, not chat prose
-            crud.save_message(own_db, session_id, "assistant", visible_response.strip())
-
-            # extract and save any decisions from the raw response
+            crud.save_message(own_db, session_id, "assistant", visible_response.strip(), commit=False)
             for line in full_response.split("\n"):
                 stripped = line.strip()
                 if is_decision_line(stripped):
                     content = decision_re.sub("", stripped).strip()
                     if content:
-                        decision = crud.save_decision(own_db, project_id, content)
-                        decision_saved = True
-                        # embedding is filled in the background after the stream completes —
-                        # see _embed_decision_in_background. `background` is the same
-                        # BackgroundTasks collection FastAPI attaches to the response, so
-                        # tasks added here still run once the body is fully sent.
-                        background.add_task(_embed_decision_in_background, decision.id)
-        return decision_saved
+                        decision = crud.save_decision(own_db, project_id, content, commit= False)
+                        decision_ids.append(decision.id)
+            crud.save_native_turn(own_db, session_id, native_request_id, messages_json)
+            own_db.commit()
+        for decision_id in decision_ids:
+            background.add_task(
+                _embed_decision_in_background,
+                decision_id
+            )
+        return bool(decision_ids)
 
     def real_stream():
         full_response = ""      # raw model output, including any DECISION lines
         visible_response = ""   # what the user actually sees / what gets persisted as the message
         decision_filter = DecisionLineFilter()
         completed = False
+        native_messages_json: str | None = None
         # a long answer can take well over httpx's 5s default before the first token
         # arrives; without this the stream dies mid-sentence on slow turns
         timeout = httpx.Timeout(180.0, connect=10.0)
@@ -583,6 +592,15 @@ def send_message(
                             if event.get("error"):
                                 yield f"data: {json.dumps({'error': event['error']})}\n\n"
                                 return
+                            if event.get("type") == "native_turn":
+                                if(native_messages_json is not None or event.get("format_version") != 1 or not isinstance(event.get("messages_json"), str)):
+                                    yield (
+                                        'data: {"error":"The agent returned invalid native history."}'
+                                        "\n\n"
+                                    )
+                                    return
+                                native_messages_json = event["messages_json"]
+                                continue
                             if event.get("type") in {"tool_start","tool_end"}:
                                 yield f"data: {json.dumps(event)}\n\n"
                                 continue
@@ -600,6 +618,13 @@ def send_message(
                 if not completed:
                     yield f"data: {json.dumps({'error': 'Chat was interrupted. Please try again.'})}\n\n"
                     return
+                if native_messages_json is None:
+                    yield (
+                        'data: {"error":"The agent completed without native history. '
+                        'Please check that both services are updated."}'
+                        "\n\n"
+                    )
+                    return
                 tail = decision_filter.finish()
                 if tail:
                     visible_response += tail
@@ -609,7 +634,7 @@ def send_message(
             return
 
         try:
-            decision_saved = persist_turn(visible_response, full_response)
+            decision_saved = persist_turn(visible_response, full_response, native_messages_json)
         except Exception:
             logger.exception("failed to persist assistant turn for session %s", session_id)
             yield f"data: {json.dumps({'error': 'Could not save the reply. Please reload the chat.'})}\n\n"
@@ -621,14 +646,14 @@ def send_message(
 
         yield "data: [DONE]\n\n"
 
-    return StreamingResponse(
+    return track_response(StreamingResponse(
         real_stream(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
         },
-    )
+    ))
 
 
 def _maybe_summarize(db: Session, session_id: int) -> None:

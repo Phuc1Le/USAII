@@ -154,6 +154,7 @@ class ChatSession(BaseModel):
 
 class SendMessageRequest(BaseModel):
     content: str
+    request_id: str | None = None
 
 # ── Agent response shapes (backend needs to parse these) ─────────
 

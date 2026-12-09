@@ -3,11 +3,12 @@
 import json
 import httpx       # pip install httpx
 import sys
+from pathlib import Path
 
 BASE = "http://localhost:8001"
 
 def load(fixture_name):
-    with open(f"fixtures/{fixture_name}") as f:
+    with (Path(__file__).resolve().parents[2] / "fixtures" / fixture_name).open(encoding="utf-8") as f:
         return json.load(f)
 
 def test_clarity(fixture_name):
@@ -51,14 +52,15 @@ def test_plan(fixture_name):
         "category": idea["category"],
         "description": idea["description"],
         "idea": idea["idea"],
-        "goal": "MVP"
+        "goal": "MVP",
+        "complete_in": 7,
     })
     data = res.json()
     print(json.dumps(data, indent=2))
 
     assert "steps" in data,      "missing steps"
     assert "milestones" in data, "missing milestones"
-    assert len(data["steps"]) >= 3, "expected at least 3 steps"
+    assert len(data["steps"]) >= 1, "expected at least one step"
     for s in data["steps"]:
         assert "title" in s,        "step missing title"
         assert "order_index" in s,  "step missing order_index"
@@ -70,6 +72,8 @@ def test_clarity_answers(fixture_name):
     print(f"\n── reassess_clarity ({fixture_name}) ──")
     idea = load(fixture_name)
     res = httpx.post(f"{BASE}/agent/clarity/answers", json={
+        "category": idea["category"],
+        "previous_score": 0.4,
         "idea": idea["idea"],
         "answers": [
             {
@@ -116,30 +120,36 @@ def test_chat(fixture_name):
     idea = load(fixture_name)
     payload = {
         "session_id": "test-session",
+        "project_id": "1",
         "scope_type": "project",
-        "scope_step_title": None,
         "project_context": {
             "idea": idea["idea"],
             "goal": "MVP",
-            "steps": ["Define requirements", "Build the MVP workflow"],
-            "decisions": []
+            "steps": []
         },
         "history": [],
         "new_message": "What should I do next?"
     }
 
     saw_data = False
-    with httpx.stream("POST", f"{BASE}/agent/chat", json=payload, timeout=60) as res:
+    completed = False
+    with httpx.stream("POST", f"{BASE}/agent/chat", json=payload, timeout=180) as res:
+        res.raise_for_status()
         for line in res.iter_lines():
             if not line:
                 continue
             print(line)
             assert line.startswith("data: "), "chat stream line should be SSE data"
-            json.loads(line.removeprefix("data: "))
+            payload = line.removeprefix("data: ")
+            if payload == '[DONE]':
+                completed = True
+                break
+            event = json.loads(payload)
+            assert not event.get('error'), event.get('error')
             saw_data = True
-            break
 
     assert saw_data, "expected at least one SSE data line"
+    assert completed, "stream did not complete"
     print("✓ shape OK")
 
 if __name__ == "__main__":

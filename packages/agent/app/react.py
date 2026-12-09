@@ -31,6 +31,7 @@ from app.reliability import get_chat_client, ai_error, CHAT_TIMEOUT_SECONDS
 from app.schemas import ChatMessage, WebSearchResult
 from dataclasses import dataclass
 from app.schemas import DecisionSearchResult, FocusedStepContext, MilestoneContext
+from app.history import serialize_turn
 MODEL = f"google:{GEMINI_MODEL}"
 
 logger = logging.getLogger(__name__)
@@ -253,6 +254,11 @@ async def stream_chat(
                             if not text_sent and result.output:
                                 yield {"content": result.output}
 
+                            yield{
+                                "type": "native_turn",
+                                "format_version": 1,
+                                "messages_json": serialize_turn(result.new_messages()),
+                            }
                             completed = True
             if not completed:
                 raise HTTPException(

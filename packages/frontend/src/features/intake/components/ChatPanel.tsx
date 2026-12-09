@@ -49,6 +49,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [toolActivity, setToolActivity] = useState<ToolActivity[]>([])
   const abortRef = useRef<AbortController | null>(null)
+  const pendingRequest = useRef<{ sessionId: string; content: string; id: string } | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
 
   const seedMessage = useMemo(() => buildSeedMessage(step, tasks), [step, tasks])
@@ -77,6 +78,11 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
     const trimmed = content.trim()
     if (!trimmed) return
 
+    const previous = pendingRequest.current
+    const request = previous?.sessionId === id && previous.content === trimmed
+      ? previous : { sessionId: id, content: trimmed, id: crypto.randomUUID() }
+    pendingRequest.current = request
+
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
@@ -86,7 +92,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
 
     let targetIndex = -1
     setMessages((prev) => {
-      const next = showUserMessage
+      const next = showUserMessage && request !== previous
         ? [...prev, { role: "user" as const, content: trimmed }, { role: "assistant" as const, content: "" }]
         : [...prev, { role: "assistant" as const, content: "" }]
       targetIndex = next.length - 1
@@ -96,6 +102,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
     try {
       await streamChat(id, {
         content: trimmed,
+        requestId: request.id,
         signal: controller.signal,
         onToken: (token) => {
           if (!controller.signal.aborted) appendAssistantToken(token)
@@ -119,6 +126,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
           setDecisionIndices((prev) => new Set(prev).add(targetIndex))
         },
       })
+      if (pendingRequest.current === request) pendingRequest.current = null
     } catch (err) {
       if (!controller.signal.aborted) {
         setError(err instanceof Error ? err.message : "Chat request failed")
@@ -256,7 +264,10 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
           <p className="db-chat-muted">The last message has no saved reply.</p>
           <button className="db-detail-btn" type="button" onClick={() => {
             setInput("")
-            void sendToChat(sessionId, messages.length === 0 ? seedMessage : "Please answer my previous message.")
+            const pending = pendingRequest.current
+            void sendToChat(sessionId, pending?.sessionId === sessionId
+              ? pending.content
+              : messages.length === 0 ? seedMessage : "Please answer my previous message.")
           }}>Retry unanswered message</button>
         </div>
       )}

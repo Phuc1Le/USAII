@@ -77,7 +77,7 @@ async def test_http_errors_are_not_silently_empty(mock_http, name, args, kwargs,
 @pytest.mark.asyncio
 async def test_web_search_requires_its_own_key(monkeypatch):
     monkeypatch.setattr(tools, 'SERP_API_KEY', '')
-    with pytest.raises(RuntimeError, match='SERP_API_KEY'):
+    with pytest.raises(tools.ToolUnavailableError, match='not configured'):
         await tools.web_search('docs')
 
 

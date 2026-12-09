@@ -10,6 +10,14 @@ class Base(DeclarativeBase):
     pass
 
 
+class ChatRequestReceipt(Base):
+    __tablename__ = 'chat_requests'
+    session_id = Column(Integer, ForeignKey('chat_sessions.id', ondelete='CASCADE'), primary_key=True)
+    request_id = Column(String(64), primary_key=True)
+    content = Column(Text, nullable=False)
+    response = Column(Text, nullable=True)
+
+
 class User(Base):
     """Who owns a project.
 
@@ -152,6 +160,31 @@ class ChatMessage(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
     session = relationship("ChatSession", back_populates="messages")
+
+class NativeChatTurn(Base):
+    __tablename__ = "native_chat_turns"
+    __table_args__ = (
+        UniqueConstraint(
+            "session_id",
+            "request_id",
+            name="uq_native_chat_turn_session_request",
+        ),
+    )
+    id = Column(Integer, primary_key=True)
+    session_id = Column(
+        Integer,
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    request_id = Column(String(64), nullable=False)
+    messages_json = Column(Text, nullable = False)
+    format_version = Column(Integer, nullable=False, default=1)
+    created_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
 
 
 class Decision(Base):

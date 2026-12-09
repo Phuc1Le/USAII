@@ -1,5 +1,6 @@
 import asyncio
 from types import SimpleNamespace
+from contextlib import asynccontextmanager
 
 import httpx
 import pytest
@@ -78,16 +79,21 @@ def test_explicit_key_and_timeout_options(monkeypatch):
 async def test_chat_total_deadline_cancels_run(monkeypatch):
     cancelled = []
 
+    @asynccontextmanager
     async def run(*args, **kwargs):
-        try:
-            await asyncio.sleep(10)
-        finally:
-            cancelled.append(True)
+        async def events():
+            try:
+                await asyncio.sleep(10)
+                yield None
+            finally:
+                cancelled.append(True)
+        yield events()
 
     monkeypatch.setattr(react, 'CHAT_TIMEOUT_SECONDS', 0.01)
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as error:
-        await react.run_chat(SimpleNamespace(run=run), 'test', react.ChatDeps('1'), [])
+        async for _ in react.stream_chat(SimpleNamespace(run_stream_events=run), 'test', react.ChatDeps('1'), []):
+            pass
     assert 'too long' in error.value.detail
     assert cancelled == [True]
 
@@ -106,8 +112,17 @@ async def test_successful_chat_with_real_library_result_and_usage(caplog):
 
     caplog.set_level(logging.INFO)
     agent = Agent(TestModel(custom_output_text='Here is your next step.'))
-    answer = await react.run_chat(agent, 'Help me', react.ChatDeps('1'), [])
+    events = [event async for event in react.stream_chat(agent, 'Help me', react.ChatDeps('1'), [])]
+    answer = ''.join(event.get('content', '') for event in events)
     assert answer == 'Here is your next step.'
+    from app.history import deserialize_turn
+    native = [event for event in events if event.get('type') == 'native_turn']
+    assert len(native) == 1
+    assert events[-1] == native[0]
+    assert native[0]['format_version'] == 1
+    restored = deserialize_turn(native[0]['messages_json'])
+    assert restored[0].parts[-1].content == 'Help me'
+    assert restored[-1].parts[0].content == answer
     records = [json.loads(r.message.split('GEMINI_USAGE ', 1)[1])
                for r in caplog.records if 'GEMINI_USAGE ' in r.message]
     assert records[-1]['status'] == 'ok'
@@ -124,7 +139,8 @@ async def test_usage_monitor_failure_does_not_discard_answer(monkeypatch):
     def fail(*args):
         raise TypeError('metadata unavailable')
     monkeypatch.setattr(Usage, 'chat', fail)
-    answer = await react.run_chat(Agent(TestModel(custom_output_text='Reply')), 'Help', react.ChatDeps('1'), [])
+    events = [event async for event in react.stream_chat(Agent(TestModel(custom_output_text='Reply')), 'Help', react.ChatDeps('1'), [])]
+    answer = ''.join(event.get('content', '') for event in events)
     assert answer == 'Reply'
 
 

@@ -2,8 +2,6 @@
 
 > **Turn a raw idea into a structured, living project plan — with an agent that remembers your progress.**
 
-## Demo Video
-youtube.com/watch?v=KZgev5keaZI&source_ve_path=NzY3NTg&embeds_referring_euri=https%3A%2F%2Fdevpost.com%2F
 
 ## Why
 
@@ -109,9 +107,9 @@ is a hackathon demo, not a production deployment template.
 
 ### Learning work in progress
 
-As of December 8, 2026, the following changes have been implemented locally.
-This documentation-only update does **not** publish their code; the branch's
-demo implementation still uses the existing text-based chat history.
+The following changes are included as of December 8, 2026. Native conversation
+storage is implemented; the agent still uses text-based history for subsequent
+requests until native replay and token-budget selection are added.
 
 - **Chat retry protection:** an optional, session-scoped `request_id` and durable
   receipt prevent repeat execution of the same request. Completed responses are
@@ -127,7 +125,7 @@ demo implementation still uses the existing text-based chat history.
   extracted decisions, and native turn are saved in one transaction. The user
   message and request receipt are handled separately. Mock chat bypasses native
   history storage.
-- **Agent test organization:** automated tests now live locally under
+- **Agent test organization:** automated tests now live under
   `packages/agent/tests/`, with live API scripts isolated in `tests/manual/` and
   excluded from pytest collection. Automated tests use fake credentials and
   block Pydantic AI model requests.
@@ -135,9 +133,9 @@ demo implementation still uses the existing text-based chat history.
 Native history is not yet loaded into subsequent agent runs. The next learning
 step is to select recent complete turns within a token budget and replay them
 without splitting tool-call/result pairs or reusing stale project instructions.
-The last focused check passed 12 agent tests and 7 backend chat tests; two backend
-test streams still need the newly required native-history event. End-to-end
-verification of the new persistence path remains pending.
+Automated checks cover native message serialization, storage, internal event
+filtering, replay without duplicate execution, and rollback when persistence
+fails. Live Gemini verification of the new persistence path remains pending.
 
 ## Prerequisites
 
@@ -181,7 +179,7 @@ new source into these images):
 docker compose --profile ai up -d --build agent backend frontend
 ```
 
-When testing the local native-history changes, rebuild both agent and backend
+When updating to native-history storage, rebuild both agent and backend
 together: the backend requires the new internal event from the agent. The new
 database tables are created by startup migrations.
 
@@ -382,17 +380,12 @@ They run against a throwaway SQLite database with `USE_MOCK_AGENT`, so they need
 
 ```bash
 cd packages/agent
-python -m pytest test_prompts.py  # prompt builders in the published demo code
+python -m pytest                 # automated agent tests in tests/
 ```
 
-In the published demo code, `packages/agent/test_tools.py`, `test_react.py`, and
-`test_react_step4.py` are manual scripts that make real Gemini and API calls.
-They consume API quota and require running services.
-
-In the local test reorganization described above, run `python -m pytest` from
-`packages/agent` for the automated suite. Live scripts have moved to
-`tests/manual/`; instructions are in the local `tests/README.md`. Those files
-will be published with the implementation changes.
+Live checks are separated into `packages/agent/tests/manual/` and are not collected
+by pytest. They consume API quota. See [agent test instructions](packages/agent/tests/README.md)
+for commands and service requirements. Automated tests use fake credentials and mocks.
 
 ## API Documentation
 
