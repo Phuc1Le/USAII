@@ -83,12 +83,6 @@
 .db-chat-decision-badge { display: block; font-size: 11px; margin-top: 12px; font-weight: 600; }
 .db-chat-form { display: flex; gap: 12px; }
 .db-chat-input { flex: 1; min-width: 0; }
-.db-modal { padding: 28px; max-width: 460px; width: calc(100% - 32px); border: 1px solid var(--line); border-radius: var(--radius-panel); color: var(--ink); box-shadow: 0 24px 64px #0003; }
-.db-modal::backdrop { background: #11182766; }
-.db-modal-content { display: grid; gap: 20px; }
-.db-modal-title { font-size: 20px; }
-.db-modal-body { font-size: 14px; color: var(--muted); }
-.db-modal-actions { display: flex; gap: 12px; justify-content: flex-end; }
 @media (max-width: 1100px) { .db-shell { grid-template-columns: 200px minmax(0,1fr); } .db-main { padding: 28px 20px; } .db-cards { gap: 8px; } .db-step-card { padding: 14px; } .db-slider-wrap { gap: 6px; grid-template-columns: 28px minmax(0,1fr) 28px; } .db-arrow { width: 28px; } }
 @media (max-width: 800px) { .db-shell { grid-template-columns: 1fr; } .db-sidebar { border-right: 0; border-bottom: 1px solid var(--line); padding: 16px 20px; } .db-sidebar-top { flex-direction: row; align-items: center; justify-content: space-between; margin-bottom: 16px; } .db-sidebar-top .db-detail-btn { width: auto; } .db-project-list { display: flex; flex-wrap: wrap; } .db-project-item { min-width: 140px; } .db-summary { margin-bottom: 28px; } }
 @media (max-width: 540px) { .db-main { padding: 24px 16px; } .db-page-heading { flex-direction: column; gap: 12px; } .db-summary { grid-template-columns: 1fr 1fr; } .db-summary > div:first-child { grid-column: 1 / -1; border-bottom: 1px solid var(--line); } .db-summary > div:nth-child(2) { border-left: 0; } .db-summary > div { padding: 14px; } .db-slider-wrap { grid-template-columns: 1fr 1fr; } .db-cards-column { grid-column: 1 / -1; grid-row: 1; } .db-slider-wrap > .db-arrow { width: 100%; } .db-cards { grid-template-columns: 1fr; } .db-timeline { margin-bottom: 8px; } .db-card-meta { margin-bottom: 12px; } .db-card-desc { margin-bottom: 16px; } .db-task-panel { padding: 16px; } .db-section-heading { align-items: start; flex-wrap: wrap; gap: 8px; } .db-chat-panel { padding: 12px; } .db-chat-message { max-width: 100%; } .db-chat-form { flex-wrap: wrap; } .db-chat-form input { min-width: 150px; } }

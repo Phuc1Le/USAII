@@ -23,6 +23,48 @@ def sse(event):
     return f'data: {json.dumps(event)}\n\n'
 
 
+def test_native_history_is_session_scoped_ordered_and_loaded_in_one_query(client, session_id, project_payload, monkeypatch):
+    from sqlalchemy import event
+
+    other_project = client.post('/api/v1/projects', json=project_payload).json()
+    other_session = client.post('/api/v1/chat/sessions', json={
+        'project_id': other_project['id'], 'scope_type': 'project',
+    }).json()['id']
+    with session_scope() as db:
+        for request_id in ('old', 'middle', 'latest'):
+            main.crud.save_native_turn(db, int(session_id), request_id, native_event(request_id)['messages_json'])
+        main.crud.save_native_turn(db, int(other_session), 'foreign', native_event('foreign')['messages_json'])
+        db.commit()
+
+    statements = []
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    with session_scope() as db:
+        bind = db.get_bind()
+        event.listen(bind, 'before_cursor_execute', capture)
+        try:
+            turns = main.crud.get_recent_native_turns(db, int(session_id), limit=2)
+            loaded = [(t.id, t.request_id, t.format_version, t.messages_json) for t in turns]
+        finally:
+            event.remove(bind, 'before_cursor_execute', capture)
+    assert len(statements) == 1
+    assert [row[1] for row in loaded] == ['middle', 'latest']
+    assert loaded[0][0] < loaded[1][0]
+
+    @contextmanager
+    def fake_stream(*args, **kwargs):
+        forwarded = kwargs['json']['native_turns']
+        assert [json.loads(t['messages_json'])[-1]['parts'][0]['content'] for t in forwarded] == ['old', 'middle', 'latest']
+        assert all(t['format_version'] == 1 for t in forwarded)
+        yield httpx.Response(200, request=httpx.Request('POST', 'http://agent/chat'),
+                             text='data: {"error":"Test stops after checking transport"}\n\n')
+    monkeypatch.setattr(main, 'USE_MOCK_AGENT', False)
+    monkeypatch.setattr(main.httpx, 'stream', fake_stream)
+    response = client.post(f'/api/v1/chat/sessions/{session_id}/messages', json={'content': 'Next question'})
+    assert 'Test stops after checking transport' in response.text
+
+
 def test_request_replay_does_not_duplicate_messages(client, session_id):
     url = f'/api/v1/chat/sessions/{session_id}/messages'
     body = {'content': 'Hello', 'request_id': 'retry-test'}

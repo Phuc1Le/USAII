@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import ReactMarkdown from "react-markdown"
-import type { ChatMessage, ChatSession, OpenSessionRequest, Step, Task } from "../../../api"
+import type { ChatMessage, ChatSession, OpenSessionRequest, Step } from "../../../api"
 import { apiFetch, streamChat } from "../../../api/client"
 import type { ToolEvent } from "../../../api/client"
 
@@ -9,7 +9,7 @@ type ToolActivity = { id: string; name: string; status: "running" | "success" | 
 const toolNames: Record<string, string> = {
   web_search: "Web search",
   retrieve_step: "Read step details",
-  retrieve_milestones: "Read project milestones",
+  retrieve_milestones: "Check project progress",
   query_decisions: "Search project decisions",
 }
 const toolStatuses = { running: "Running…", success: "Completed", error: "Failed", cancelled: "Cancelled", interrupted: "Completion not confirmed" }
@@ -17,29 +17,10 @@ const toolStatuses = { running: "Running…", success: "Completed", error: "Fail
 type Props = {
   projectId: string
   step: Step
-  tasks: Task[]
   onClose: () => void
 }
 
-const seededSessionIds = new Set<string>()
-
-function buildSeedMessage(step: Step, tasks: Task[]): string {
-  const taskLines = tasks.length > 0
-    ? tasks.map((task) => `- ${task.title}${task.detail ? `: ${task.detail}` : ""}`).join("\n")
-    : "- No tasks loaded yet."
-
-  return [
-    "Apply this step to chat and help me move it forward.",
-    "",
-    `Step: ${step.title}`,
-    `Description: ${step.description}`,
-    "",
-    "Tasks:",
-    taskLines,
-  ].join("\n")
-}
-
-export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
+export default function ChatPanel({ projectId, step, onClose }: Props) {
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [decisionIndices, setDecisionIndices] = useState<Set<number>>(new Set())
@@ -51,11 +32,6 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
   const abortRef = useRef<AbortController | null>(null)
   const pendingRequest = useRef<{ sessionId: string; content: string; id: string } | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
-
-  const seedMessage = useMemo(() => buildSeedMessage(step, tasks), [step, tasks])
-  const seedMessageRef = useRef(seedMessage)
-  // Keep the latest context without restarting the session when tasks arrive.
-  useEffect(() => { seedMessageRef.current = seedMessage }, [seedMessage])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" })
@@ -74,7 +50,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
     })
   }, [])
 
-  const sendToChat = useCallback(async (id: string, content: string, showUserMessage = true) => {
+  const sendToChat = useCallback(async (id: string, content: string) => {
     const trimmed = content.trim()
     if (!trimmed) return
 
@@ -92,7 +68,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
 
     let targetIndex = -1
     setMessages((prev) => {
-      const next = showUserMessage && request !== previous
+      const next = request !== previous
         ? [...prev, { role: "user" as const, content: trimmed }, { role: "assistant" as const, content: "" }]
         : [...prev, { role: "assistant" as const, content: "" }]
       targetIndex = next.length - 1
@@ -131,7 +107,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
       if (!controller.signal.aborted) {
         setError(err instanceof Error ? err.message : "Chat request failed")
         setMessages((prev) => prev[prev.length - 1]?.role === "assistant" ? prev.slice(0, -1) : prev)
-        if (showUserMessage) setInput(trimmed)
+        setInput(trimmed)
       }
     } finally {
       if (!controller.signal.aborted) {
@@ -170,11 +146,6 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
 
         setSessionId(session.id)
         setMessages(session.messages)
-
-        if (session.messages.length === 0 && !seededSessionIds.has(session.id)) {
-          seededSessionIds.add(session.id)
-          await sendToChat(session.id, seedMessageRef.current)
-        }
       } catch (err) {
         if (isActive) {
           setError(err instanceof Error ? err.message : "Unable to open chat")
@@ -192,7 +163,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
       isActive = false
       abortRef.current?.abort()
     }
-  }, [projectId, sendToChat, step.id])
+  }, [projectId, step.id])
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -203,6 +174,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
     await sendToChat(sessionId, content)
   }
 
+  const lastMessage = messages.at(-1)
   return (
     <section className="db-chat-panel" aria-label={`Chat for ${step.title}`}>
       <div className="db-chat-header">
@@ -218,6 +190,8 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
       <div className="db-chat-messages">
         {isLoading && messages.length === 0 ? (
           <p className="db-chat-muted">Opening chat...</p>
+        ) : sessionId && messages.length === 0 ? (
+          <p className="db-chat-muted">Ask for help with this step.</p>
         ) : (
           messages.map((message, index) => (
             <div key={`${message.role}-${index}`} className={`db-chat-message ${message.role}`}>
@@ -259,7 +233,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
 
       {error && <p className="db-chat-error" role="alert">{error}</p>}
 
-      {!isLoading && !isStreaming && sessionId && (messages.length === 0 || messages.at(-1)?.role === "user") && (
+      {!isLoading && !isStreaming && sessionId && lastMessage?.role === "user" && (
         <div>
           <p className="db-chat-muted">The last message has no saved reply.</p>
           <button className="db-detail-btn" type="button" onClick={() => {
@@ -267,7 +241,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
             const pending = pendingRequest.current
             void sendToChat(sessionId, pending?.sessionId === sessionId
               ? pending.content
-              : messages.length === 0 ? seedMessage : "Please answer my previous message.")
+              : lastMessage.content)
           }}>Retry unanswered message</button>
         </div>
       )}
@@ -278,7 +252,7 @@ export default function ChatPanel({ projectId, step, tasks, onClose }: Props) {
           aria-label="Message your project assistant"
           value={input}
           onChange={(event) => setInput(event.target.value)}
-          placeholder="Ask a follow-up..."
+          placeholder={messages.length ? "Ask a follow-up..." : "Ask a question..."}
           disabled={!sessionId || isStreaming}
         />
         <button className="primary-button" type="submit" disabled={!sessionId || isStreaming || !input.trim()}>

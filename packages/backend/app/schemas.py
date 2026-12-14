@@ -44,6 +44,8 @@ class Project(BaseModel):
     description: str
     idea: str
     goal: str
+    plan_start: date | None = None
+    complete_in: int | None = None
     status: Literal["active", "completed"]
     steps: list[Step]
     milestones: list[Milestone]
@@ -96,7 +98,7 @@ class CreateProjectRequest(BaseModel):
     description: str
     idea: str
     goal: str
-    complete_in: int  # days — passed through to PlanRequest
+    complete_in: int = Field(ge=1)
     clarifying_answers: list[QAPair] = []  # saved as Decisions once the project exists
 
 # ── Projects (update) ────────────────────────────────────────────
@@ -198,7 +200,7 @@ class PlanResponse(BaseModel):
         return self
 
     def validate_window(self, days: int, today: date) -> None:
-        deadline = today + timedelta(days=days)
+        deadline = today + timedelta(days=days - 1)
         if any(not today <= date.fromisoformat(step.intended_start) <= date.fromisoformat(step.intended_end) <= deadline for step in self.steps):
             raise ValueError("Plan dates fall outside the requested time window")
 
@@ -208,7 +210,8 @@ class PlanRequest(BaseModel):
     description: str | None = None
     idea: str
     goal: str
-    complete_in: int
+    complete_in: int = Field(ge=1)
+    plan_start: date = Field(default_factory=date.today)
 
 class SubTask(BaseModel):
     title: str

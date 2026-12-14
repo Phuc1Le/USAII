@@ -20,6 +20,14 @@ from app.schemas import (
 )
 
 
+def test_plan_prompt_supplies_inclusive_deadline_across_year_boundary():
+    prompt = build_plan_prompt(PlanRequest(
+        idea="Study tracker", goal="Demo", plan_start="2026-12-29", complete_in=7,
+    ))
+    assert "Day 1 is 2026-12-29" in prompt
+    assert "Day 7 is 2027-01-04" in prompt
+
+
 def test_all_prompt_builders_return_non_empty_strings():
     clarity_prompt = build_clarity_prompt(
         ClarityRequest(

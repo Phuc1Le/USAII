@@ -3,7 +3,7 @@
 from pydantic import BaseModel
 from typing import Literal
 from datetime import date, timedelta
-from pydantic import model_validator
+from pydantic import model_validator, Field
 
 # ── /agent/clarity ───────────────────────────────────────────────
 
@@ -45,7 +45,7 @@ class GoalsRequest(BaseModel):
 class Goal(BaseModel):
     title: str
     description: str
-    complete_in: int
+    complete_in: int = Field(ge=1)
 
 class GoalsResponse(BaseModel):
     goals: list[Goal]
@@ -57,7 +57,8 @@ class PlanRequest(BaseModel):
     description: str | None = None
     idea: str
     goal: str
-    complete_in: int
+    complete_in: int = Field(ge=1)
+    plan_start: date = Field(default_factory=date.today)
 
 class StepPlan(BaseModel):
     title: str
@@ -103,7 +104,7 @@ class PlanResponse(BaseModel):
         return self
 
     def validate_window(self, days: int, today: date) -> None:
-        deadline = today + timedelta(days=days)
+        deadline = today + timedelta(days=days - 1)
         if any(not today <= date.fromisoformat(step.intended_start) <= date.fromisoformat(step.intended_end) <= deadline for step in self.steps):
             raise ValueError("Plan dates fall outside the requested time window")
 
@@ -141,6 +142,12 @@ class PriorStepSummary(BaseModel):
     title: str
     summary: str
 
+
+class NativeTurn(BaseModel):
+    id: int
+    format_version: Literal[1]
+    messages_json: str
+
 class ChatRequest(BaseModel):
     session_id: str
     project_id: str
@@ -151,6 +158,7 @@ class ChatRequest(BaseModel):
     history: list[ChatMessage]
     new_message: str
     summary: str | None = None
+    native_turns: list[NativeTurn] = Field(default_factory=list)
 
 # chat response is SSE stream — no response model needed
 class SubTask(BaseModel):

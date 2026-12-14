@@ -7,7 +7,7 @@
 
 Most AI assistants can answer questions, but they struggle to guide users through long-term projects.
 
-When starting a software project, people often have vague ideas but don't know how to turn them into concrete milestones. Existing chatbots also lose context over time, forcing users to repeatedly explain previous decisions.
+Planning a campus event, producing a portfolio, or building a prototype often starts with a rough idea. As the project develops, it gets harder to keep track of what was decided, what changed, and what to do next.
 
 We built Stella to explore whether an AI agent could act as a long-term project planning partner—clarifying ideas, generating structured plans, and remembering project context across multiple conversations.
 
@@ -16,22 +16,29 @@ We built Stella to explore whether an AI agent could act as a long-term project 
 Stella guides users from idea to execution in four stages.
 
 1. Clarifies vague ideas through an adaptive interview.
-2. Generates project goals and milestones.
-3. Builds an actionable project plan.
-4. Acts as a context-aware assistant throughout the project.
+2. Suggests goals with different scopes and time estimates.
+3. Turns the selected goal into a roadmap with dated steps and task lists.
+4. Answers questions using the current step, saved tasks, and project decisions.
 
 Unlike a traditional chatbot, Stella stores project state so conversations remain grounded in previous decisions instead of starting over every session.
 
 ## Core Features
 
-The current UI uses a minimal grayscale dashboard with stable step/task ordering,
-keyboard focus states, and responsive layouts. Timeline markers represent steps;
-separate milestone markers have been removed. Milestone data and retrieval remain
-available in the application.
+### Roadmap and progress
+
+- Step ranges start at Day 1 and include both endpoints. A seven-day goal
+  allows work through Day 7, and a plan can finish early. Older projects show
+  the scheduled span calculated from their step dates.
+- Open any step from its card or timeline marker. Dependencies guide planning
+  without blocking work. The dashboard remembers the expanded step for each
+  project across refreshes in the same browser tab.
+- Check off tasks without changing their order. Marking a step complete opens
+  the next one when available. Milestones are tracked internally for the agent.
 
 ### Streaming chat and tool activity
 
-Chat streams incremental text from Pydantic AI through the agent and backend to
+Opening a step chat waits for your first question. The backend supplies the
+step and its saved tasks with each message. Pydantic AI streams the answer through the agent and backend to
 the browser using Server-Sent Events (SSE). Live tool activity shows running,
 completed, failed, or interrupted calls separately from the answer.
 
@@ -43,8 +50,9 @@ completed, failed, or interrupted calls separately from the answer.
 | `retrieve_milestones` | Read project milestone progress |
 
 Expected tool outages return a failure result to the model so it can explain
-the limitation and continue. Unexpected errors still fail the run. Tool activity
-is transient UI state, not a persisted execution history.
+the limitation and continue. Unexpected errors still fail the run. The live
+status indicators disappear when you leave the chat. Completed turns retain
+the underlying tool calls and results on the server.
 
 The backend filters `DECISION:` lines incrementally, including markers split
 across text chunks. It retains the original output for decision extraction and
@@ -60,7 +68,6 @@ an active chat stream.
 - **Plan Generation** — Creates ordered steps with timelines, milestones, and concrete tasks
 - **Focused Chat** — Chat with the agent grounded in your specific project context and plan
 - **Agent Tools** — During chat the agent can look up its own milestones, step details, past decisions, and the web instead of guessing
-- **Task Management** — Check off tasks, track progress through milestones, and celebrate wins
 - **Project Memory** — Agent retains your project's plan and decisions for consistent, contextual help
 - **Accounts** — Start using Stella immediately with no sign-up; register later and the work you already did comes with you
 
@@ -72,7 +79,7 @@ Stella is a full-stack application built as three independently deployable servi
 |---------|------|---------|
 | **Frontend** | 5173 | React + TypeScript UI |
 | **Backend API** | 8000 | FastAPI server, Pydantic, SQLAlchemy |
-| **Agent Service** | 8001 | Python agent powered by Gemini |
+| **Agent Service** | 8001 | Pydantic AI, Gemini, FastAPI |
 
 **Data Store:** SQLite by default, PostgreSQL in Docker — the same Alembic migrations run on both
 **Styling:** CSS with responsive design
@@ -86,7 +93,10 @@ This keeps business logic isolated from prompting logic, allows the agent to evo
 
 ### Persistent Project Memory
 
-Projects, tasks, milestones, decisions and conversations are stored separately, allowing the agent to retrieve project-specific decision throughout a user's workflow.
+Stella stores project decisions separately from chat messages. The agent can
+search decisions within the current project and use summaries from earlier
+steps. For follow-up questions in the same chat, it can also reuse prior tool
+results without repeating the original calls.
 
 ### Accounts and Access
 
@@ -105,11 +115,7 @@ usage monitoring, and application-state consistency. Future learning work includ
 a fixed evaluation dataset for plan quality and tool selection. This repository
 is a hackathon demo, not a production deployment template.
 
-### Learning work in progress
-
-The following changes are included as of December 8, 2026. Native conversation
-storage is implemented; the agent still uses text-based history for subsequent
-requests until native replay and token-budget selection are added.
+### Chat reliability and history
 
 - **Chat retry protection:** an optional, session-scoped `request_id` and durable
   receipt prevent repeat execution of the same request. Completed responses are
@@ -125,17 +131,16 @@ requests until native replay and token-budget selection are added.
   extracted decisions, and native turn are saved in one transaction. The user
   message and request receipt are handled separately. Mock chat bypasses native
   history storage.
-- **Agent test organization:** automated tests now live under
+- **Conversation replay** — The backend fetches up to 20 completed turns from
+  the current chat in one query. The agent selects the most recent complete
+  turns that fit an estimated 4,000-token history budget. It keeps tool calls
+  paired with their results and replaces old instructions with current project
+  context. Chats without saved native turns use text history. The budget
+  applies only to replayed history and uses a local estimate of token count.
+- **Agent tests** live under
   `packages/agent/tests/`, with live API scripts isolated in `tests/manual/` and
   excluded from pytest collection. Automated tests use fake credentials and
   block Pydantic AI model requests.
-
-Native history is not yet loaded into subsequent agent runs. The next learning
-step is to select recent complete turns within a token budget and replay them
-without splitting tool-call/result pairs or reusing stale project instructions.
-Automated checks cover native message serialization, storage, internal event
-filtering, replay without duplicate execution, and rollback when persistence
-fails. Live Gemini verification of the new persistence path remains pending.
 
 ## Prerequisites
 
@@ -179,17 +184,19 @@ new source into these images):
 docker compose --profile ai up -d --build agent backend frontend
 ```
 
-When updating to native-history storage, rebuild both agent and backend
-together: the backend requires the new internal event from the agent. The new
-database tables are created by startup migrations.
+Rebuild the agent and backend together so they agree on chat history and
+planning dates. The backend runs database migrations on startup.
 
 Refresh the browser after rebuilding. For a local smoke test:
 
-1. Open a project and verify steps remain ordered after completing one.
-2. Open a step chat and check that text arrives incrementally.
+1. Choose a goal and check the roadmap against its duration. Open a later
+   step before finishing the first, then refresh and verify it stays open.
+2. Open a step chat. It waits for your question and includes saved tasks
+   automatically when you send it. Check that the answer arrives incrementally.
 3. Ask for a web search and watch the tool status, then the answer.
 4. Confirm a project decision; when saved, its marker should be hidden from chat.
-5. Reload and verify the answer and project progress remain saved.
+5. Check off a task and reload. Verify the task stays checked, reopen the chat,
+   and ask a follow-up about the decision without repeating it.
 
 These live AI checks consume quota; mock mode does not exercise real tool selection.
 

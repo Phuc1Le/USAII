@@ -13,7 +13,7 @@ it('reuses the request ID when retrying a lost reply', async () => {
   vi.mocked(apiFetch).mockResolvedValue({ id: 'retry-session', messages: [{ role: 'assistant', content: 'Ready' }] })
   vi.mocked(streamChat).mockRejectedValueOnce(new Error('Connection lost'))
     .mockImplementationOnce(async (_id, opts) => { opts.onToken('Recovered') })
-  render(<ChatPanel projectId="p" step={step} tasks={[]} onClose={vi.fn()} />)
+  render(<ChatPanel projectId="p" step={step} onClose={vi.fn()} />)
   await screen.findByText('Ready')
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Hello' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -26,7 +26,7 @@ it('reuses the request ID when retrying a lost reply', async () => {
   expect(screen.getAllByText('Hello')).toHaveLength(1)
 })
 
-it('keeps the opening stream alive when tasks arrive', async () => {
+it('waits for a real first question and keeps its stream alive when tasks update', async () => {
   Element.prototype.scrollIntoView = vi.fn()
   vi.mocked(apiFetch).mockResolvedValue({ id: 'fresh-session', messages: [] })
   let options: Parameters<typeof streamChat>[1] | undefined
@@ -35,10 +35,16 @@ it('keeps the opening stream alive when tasks arrive', async () => {
     options = opts
     return new Promise<void>((resolve) => { finish = resolve })
   })
-  const props = { projectId: 'p', step, tasks: [], onClose: vi.fn() }
+  const props = { projectId: 'p', step, onClose: vi.fn() }
   const view = render(<ChatPanel {...props} />)
+  await screen.findByText('Ask for help with this step.')
+  expect(streamChat).not.toHaveBeenCalled()
+  expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual(['Close', 'Send'])
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'How do I get started?' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   await waitFor(() => expect(streamChat).toHaveBeenCalledOnce())
-  view.rerender(<ChatPanel {...props} step={{ ...step }} tasks={[{ id: 't', title: 'New task', detail: '', status: 'todo', order_index: 1 }]} />)
+  expect(options?.content).toBe('How do I get started?')
+  view.rerender(<ChatPanel {...props} step={{ ...step, tasks: [{ id: 't', title: 'New task', detail: '', status: 'todo', order_index: 1 }] }} />)
   expect(options?.signal?.aborted).toBe(false)
   expect(apiFetch).toHaveBeenCalledOnce()
   await act(async () => { options?.onToken('Opening answer'); finish() })
@@ -48,7 +54,7 @@ it('keeps the opening stream alive when tasks arrive', async () => {
 it('offers explicit recovery for a saved opening message without a reply', async () => {
   vi.mocked(apiFetch).mockResolvedValue({ id: 'unanswered', messages: [{ role: 'user', content: 'Help with this step' }] })
   vi.mocked(streamChat).mockImplementation(async (_id, opts) => { opts.onToken('Recovered answer') })
-  render(<ChatPanel projectId="p" step={step} tasks={[]} onClose={vi.fn()} />)
+  render(<ChatPanel projectId="p" step={step} onClose={vi.fn()} />)
   fireEvent.click(await screen.findByRole('button', { name: 'Retry unanswered message' }))
   await screen.findByText('Recovered answer')
   expect(streamChat).toHaveBeenCalledOnce()
@@ -64,7 +70,7 @@ it('tracks repeated tool calls separately and ends pending activity on interrupt
     options = opts
     return new Promise((_resolve, reject) => { rejectRun = reject })
   })
-  render(<ChatPanel projectId="p" step={{ id: 's', title: 'Scope', description: '', status: 'todo', order_index: 1, intended_start: null, intended_end: null, depends_on: [], tasks: [] }} tasks={[]} onClose={vi.fn()} />)
+  render(<ChatPanel projectId="p" step={step} onClose={vi.fn()} />)
   await screen.findByText('Ready')
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Search' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))

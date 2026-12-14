@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import date
+from datetime import timedelta
 
 from fastapi import HTTPException
 import httpx
@@ -106,30 +106,36 @@ def suggest_goals(body: schemas.GoalsRequest) -> schemas.GoalsResponse:
 
 def generate_plan(body: schemas.PlanRequest) -> schemas.PlanResponse:
     if USE_MOCK_AGENT:
+        # Split the same inclusive window across three steps, sharing days on short plans.
+        def day(offset: int) -> str:
+            return (body.plan_start + timedelta(days=offset)).isoformat()
+
+        second = body.complete_in // 3
+        third = 2 * body.complete_in // 3
         return schemas.PlanResponse(
             steps=[
                 schemas.StepPlan(
                     title="Define requirements",
                     description="Write down what the app must do",
                     order_index=1,
-                    intended_start="2026-06-17",
-                    intended_end="2026-06-19",
+                    intended_start=day(0),
+                    intended_end=day(max(0, second - 1)),
                     depends_on=[]
                 ),
                 schemas.StepPlan(
                     title="Build the API",
                     description="Create backend endpoints",
                     order_index=2,
-                    intended_start="2026-06-20",
-                    intended_end="2026-06-27",
+                    intended_start=day(second),
+                    intended_end=day(max(second, third - 1)),
                     depends_on=[1]
                 ),
                 schemas.StepPlan(
                     title="Build the frontend",
                     description="Create the UI",
                     order_index=3,
-                    intended_start="2026-06-28",
-                    intended_end="2026-07-03",
+                    intended_start=day(third),
+                    intended_end=day(body.complete_in - 1),
                     depends_on=[2]
                 ),
             ],
@@ -140,11 +146,11 @@ def generate_plan(body: schemas.PlanRequest) -> schemas.PlanResponse:
                 )
             ]
         )
-    res = _post("/agent/plan", json=body.model_dump())
+    res = _post("/agent/plan", json=body.model_dump(mode="json"))
     _raise_for_agent_error(res)
     try:
         plan = schemas.PlanResponse(**res.json())
-        plan.validate_window(body.complete_in, date.today())
+        plan.validate_window(body.complete_in, body.plan_start)
         return plan
     except (ValueError, TypeError) as exc:
         raise HTTPException(502, "The AI returned an invalid plan. Please generate it again.") from exc

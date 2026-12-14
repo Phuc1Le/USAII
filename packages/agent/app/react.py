@@ -139,7 +139,7 @@ def build_agent(system_instruction: str) -> Agent:
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY is required for chat")
     model = GoogleModel(GEMINI_MODEL, provider=GoogleProvider(client=get_chat_client()))
-    agent = Agent(model, system_prompt=system_instruction)
+    agent = Agent(model, instructions=system_instruction)
     
     @agent.tool_plain
     async def web_search(query: str, num_results: int = 5) -> WebSearchResult | ToolFailure:

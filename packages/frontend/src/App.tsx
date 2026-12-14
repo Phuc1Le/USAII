@@ -10,6 +10,7 @@ import {
 import AuthPanel from "./features/auth/AuthPanel"
 import IntakeFlow from "./features/intake/IntakeFlow"
 import ProjectDashboard from "./features/intake/components/ProjectDashboard"
+import { clearExpandedSteps } from "./features/project/roadmapSession"
 
 const PROJECTS_KEY = "zero-to-one:projects"
 const SELECTED_KEY = "zero-to-one:last-project"
@@ -56,6 +57,7 @@ export default function App() {
   function forgetCachedProjects() {
     sessionStorage.removeItem(PROJECTS_KEY)
     sessionStorage.removeItem(SELECTED_KEY)
+    clearExpandedSteps()
     setProjects([])
     setSelectedProject(null)
   }

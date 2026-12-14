@@ -338,6 +338,10 @@
                         "type": "string",
                         "title": "Session Id"
                     },
+                    "project_id": {
+                        "type": "string",
+                        "title": "Project Id"
+                    },
                     "scope_type": {
                         "type": "string",
                         "enum": [
@@ -346,19 +350,26 @@
                         ],
                         "title": "Scope Type"
                     },
-                    "scope_step_title": {
+                    "focused_step": {
                         "anyOf": [
                             {
-                                "type": "string"
+                                "$ref": "#/components/schemas/FocusedStepContext"
                             },
                             {
                                 "type": "null"
                             }
-                        ],
-                        "title": "Scope Step Title"
+                        ]
                     },
                     "project_context": {
                         "$ref": "#/components/schemas/ProjectContext"
+                    },
+                    "prior_steps": {
+                        "items": {
+                            "$ref": "#/components/schemas/PriorStepSummary"
+                        },
+                        "type": "array",
+                        "title": "Prior Steps",
+                        "default": []
                     },
                     "history": {
                         "items": {
@@ -381,13 +392,20 @@
                             }
                         ],
                         "title": "Summary"
+                    },
+                    "native_turns": {
+                        "items": {
+                            "$ref": "#/components/schemas/NativeTurn"
+                        },
+                        "type": "array",
+                        "title": "Native Turns"
                     }
                 },
                 "type": "object",
                 "required": [
                     "session_id",
+                    "project_id",
                     "scope_type",
-                    "scope_step_title",
                     "project_context",
                     "history",
                     "new_message"
@@ -528,6 +546,72 @@
                 ],
                 "title": "EmbedResponse"
             },
+            "FocusedStepContext": {
+                "properties": {
+                    "id": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Id"
+                    },
+                    "title": {
+                        "type": "string",
+                        "title": "Title"
+                    },
+                    "description": {
+                        "type": "string",
+                        "title": "Description"
+                    },
+                    "status": {
+                        "type": "string",
+                        "title": "Status"
+                    },
+                    "intended_start": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Intended Start"
+                    },
+                    "intended_end": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Intended End"
+                    },
+                    "tasks": {
+                        "items": {
+                            "$ref": "#/components/schemas/SubTaskContext"
+                        },
+                        "type": "array",
+                        "title": "Tasks"
+                    }
+                },
+                "type": "object",
+                "required": [
+                    "title",
+                    "description",
+                    "status",
+                    "intended_start",
+                    "intended_end",
+                    "tasks"
+                ],
+                "title": "FocusedStepContext"
+            },
             "GenerateTasksRequest": {
                 "properties": {
                     "step_title": {
@@ -579,6 +663,7 @@
                     },
                     "complete_in": {
                         "type": "integer",
+                        "minimum": 1,
                         "title": "Complete In"
                     }
                 },
@@ -660,6 +745,30 @@
                 ],
                 "title": "MilestonePlan"
             },
+            "NativeTurn": {
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "title": "Id"
+                    },
+                    "format_version": {
+                        "type": "integer",
+                        "const": 1,
+                        "title": "Format Version"
+                    },
+                    "messages_json": {
+                        "type": "string",
+                        "title": "Messages Json"
+                    }
+                },
+                "type": "object",
+                "required": [
+                    "id",
+                    "format_version",
+                    "messages_json"
+                ],
+                "title": "NativeTurn"
+            },
             "PlanRequest": {
                 "properties": {
                     "category": {
@@ -692,8 +801,14 @@
                         "type": "string",
                         "title": "Goal"
                     },
+                    "plan_start": {
+                        "type": "string",
+                        "format": "date",
+                        "title": "Plan Start"
+                    },
                     "complete_in": {
                         "type": "integer",
+                        "minimum": 1,
                         "title": "Complete In"
                     }
                 },
@@ -729,6 +844,24 @@
                 ],
                 "title": "PlanResponse"
             },
+            "PriorStepSummary": {
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "title": "Title"
+                    },
+                    "summary": {
+                        "type": "string",
+                        "title": "Summary"
+                    }
+                },
+                "type": "object",
+                "required": [
+                    "title",
+                    "summary"
+                ],
+                "title": "PriorStepSummary"
+            },
             "ProjectContext": {
                 "properties": {
                     "idea": {
@@ -741,25 +874,17 @@
                     },
                     "steps": {
                         "items": {
-                            "type": "string"
+                            "$ref": "#/components/schemas/StepContext"
                         },
                         "type": "array",
                         "title": "Steps"
-                    },
-                    "decisions": {
-                        "items": {
-                            "type": "string"
-                        },
-                        "type": "array",
-                        "title": "Decisions"
                     }
                 },
                 "type": "object",
                 "required": [
                     "idea",
                     "goal",
-                    "steps",
-                    "decisions"
+                    "steps"
                 ],
                 "title": "ProjectContext"
             },
@@ -780,6 +905,64 @@
                     "answer"
                 ],
                 "title": "QAPair"
+            },
+            "StepContext": {
+                "properties": {
+                    "id": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Id"
+                    },
+                    "title": {
+                        "type": "string",
+                        "title": "Title"
+                    },
+                    "description": {
+                        "type": "string",
+                        "title": "Description"
+                    },
+                    "status": {
+                        "type": "string",
+                        "title": "Status"
+                    },
+                    "intended_start": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Intended Start"
+                    },
+                    "intended_end": {
+                        "anyOf": [
+                            {
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "title": "Intended End"
+                    }
+                },
+                "type": "object",
+                "required": [
+                    "title",
+                    "description",
+                    "status",
+                    "intended_start",
+                    "intended_end"
+                ],
+                "title": "StepContext"
             },
             "StepPlan": {
                 "properties": {
@@ -839,6 +1022,29 @@
                     "detail"
                 ],
                 "title": "SubTask"
+            },
+            "SubTaskContext": {
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "title": "Title"
+                    },
+                    "detail": {
+                        "type": "string",
+                        "title": "Detail"
+                    },
+                    "status": {
+                        "type": "string",
+                        "title": "Status"
+                    }
+                },
+                "type": "object",
+                "required": [
+                    "title",
+                    "detail",
+                    "status"
+                ],
+                "title": "SubTaskContext"
             },
             "SummaryRequest": {
                 "properties": {

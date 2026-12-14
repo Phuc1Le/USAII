@@ -794,6 +794,7 @@
                     },
                     "complete_in": {
                         "type": "integer",
+                        "minimum": 1,
                         "title": "Complete In"
                     },
                     "clarifying_answers": {
@@ -1041,6 +1042,20 @@
                     "goal": {
                         "type": "string",
                         "title": "Goal"
+                    },
+                    "plan_start": {
+                        "anyOf": [
+                            {"type": "string", "format": "date"},
+                            {"type": "null"}
+                        ],
+                        "title": "Plan Start"
+                    },
+                    "complete_in": {
+                        "anyOf": [
+                            {"type": "integer"},
+                            {"type": "null"}
+                        ],
+                        "title": "Complete In"
                     },
                     "status": {
                         "type": "string",

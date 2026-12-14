@@ -323,14 +323,14 @@ export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
             <span className="eyebrow">A clear path from idea to execution</span>
             <h1>Less guesswork.<br /><span>More forward.</span></h1>
             <p>Turn rough ideas into structured project roadmaps.</p>
-            <p className="landing-detail">Define your goal. Break it into actionable steps. Keep your tasks, milestones, and decisions in one place.</p>
+            <p className="landing-detail">Define your goal. Break it into actionable steps. Keep your tasks and decisions in one place.</p>
             <button className="primary-button" onClick={() => setStep("category")}>
               Start a project <span aria-hidden="true">↗</span>
             </button>
             <span className="landing-note">Start with an idea. No account required.</span>
             <div className="landing-workflow" aria-label="How Stella works">
               <div><span>01 / DEFINE</span><h2>Give your idea direction.</h2><p>Choose a focus and a goal that fits your timeline.</p></div>
-              <div><span>02 / PLAN</span><h2>Make the next step clear.</h2><p>Get a roadmap with tasks and connected milestones.</p></div>
+              <div><span>02 / PLAN</span><h2>Make the next step clear.</h2><p>Get a roadmap with tasks and a timeline.</p></div>
               <div><span>03 / BUILD</span><h2>Move forward with context.</h2><p>Track progress and work through questions with your AI assistant.</p></div>
             </div>
           </div>
@@ -429,7 +429,7 @@ export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
           <ThinkingPanel
             eyebrow="Creating project"
             title="Building your plan..."
-            message="Organizing your goal into steps, milestones, and a realistic timeline."
+            message="Planning the steps and timeline for your goal."
           />
         )}
 
@@ -508,7 +508,7 @@ export default function IntakeFlow({ onProjectCreated }: IntakeFlowProps) {
                 >
                   <span>{goal.title}</span>
                   <small>{goal.description}</small>
-                  <strong>{goal.complete_in} days</strong>
+                  <strong>{goal.complete_in} {goal.complete_in === 1 ? "day" : "days"}</strong>
                 </button>
               ))}
             </div>

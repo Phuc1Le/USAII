@@ -1,6 +1,6 @@
 # packages/backend/app/crud.py
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import selectinload
 from sqlalchemy import func
@@ -10,7 +10,9 @@ from app import schemas
 
 # ── Projects ─────────────────────────────────────────────────────
 
-def create_project(db: Session, body: schemas.CreateProjectRequest, user_id: int) -> models.Project:
+def create_project(
+    db: Session, body: schemas.CreateProjectRequest, user_id: int, *, plan_start: date
+) -> models.Project:
     # numbered per owner, so the first project someone creates is "Project 1"
     # for them regardless of how many other people's projects already exist
     count = db.query(models.Project).filter(models.Project.user_id == user_id).count()
@@ -21,6 +23,8 @@ def create_project(db: Session, body: schemas.CreateProjectRequest, user_id: int
         description=body.description,
         idea=body.idea,
         goal=body.goal,
+        plan_start=plan_start,
+        complete_in=body.complete_in,
         status="active",
     )
     db.add(project)
@@ -388,6 +392,25 @@ def save_native_turn(
     db.add(turn)
     db.flush()
     return turn
+
+def get_recent_native_turns(
+    db: Session,
+    session_id: int,
+    *,
+    limit: int = 20,
+) -> list[models.NativeChatTurn]:
+    """Read recent completed turns for an already-authorized session."""
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    turns = (
+        db.query(models.NativeChatTurn)
+        .filter(models.NativeChatTurn.session_id == session_id)
+        .order_by(models.NativeChatTurn.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return list(reversed(turns))
+
 def save_decision(db: Session, project_id: int, content: str, *, commit: bool = True) -> models.Decision:
     decision = models.Decision(project_id=project_id, content=content)
     db.add(decision)

@@ -370,6 +370,10 @@ export interface components {
             idea: string;
             /** Goal */
             goal: string;
+            /** Plan Start (YYYY-MM-DD) */
+            plan_start?: string | null;
+            /** Selected duration in calendar days */
+            complete_in?: number | null;
             /**
              * Status
              * @enum {string}

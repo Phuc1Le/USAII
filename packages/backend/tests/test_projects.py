@@ -1,10 +1,28 @@
 """Project creation: the multi-step flow that calls the agent and then writes."""
 
+from datetime import date, timedelta
+
 import pytest
 from fastapi import HTTPException
 
 from app import agent_client, schemas, crud, models, main
 from app.database import SessionLocal
+
+
+@pytest.mark.parametrize('days', [1, 2, 7, 30])
+def test_project_keeps_its_inclusive_goal_window_after_reload(client, project_payload, days):
+    response = client.post('/api/v1/projects', json={**project_payload, 'complete_in': days})
+    assert response.status_code == 201
+    created = response.json()
+    saved = next(p for p in client.get('/api/v1/projects').json() if p['id'] == created['id'])
+    assert saved['complete_in'] == created['complete_in'] == days
+    assert saved['plan_start'] == created['plan_start']
+    start = date.fromisoformat(saved['plan_start'])
+    end = start + timedelta(days=days - 1)
+    assert saved['steps'][0]['intended_start'] == start.isoformat()
+    assert saved['steps'][-1]['intended_end'] == end.isoformat()
+    for step in saved['steps']:
+        assert start.isoformat() <= step['intended_start'] <= step['intended_end'] <= end.isoformat()
 
 
 def test_create_project_returns_plan(client, project_payload):

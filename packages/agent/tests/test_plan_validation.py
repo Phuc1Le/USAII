@@ -29,4 +29,5 @@ def test_invalid_plans_are_rejected(problem):
 def test_valid_plan_and_requested_window():
     plan = PlanResponse(**valid_plan())
     plan.validate_window(3, date(2026, 11, 3))
+    with pytest.raises(ValueError): plan.validate_window(2, date(2026, 11, 3))
     with pytest.raises(ValueError): plan.validate_window(1, date(2026, 11, 3))

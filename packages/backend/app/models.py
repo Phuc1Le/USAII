@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Column, Integer, String, Text, DateTime, ForeignKey, UniqueConstraint
+    Column, Integer, String, Text, Date, DateTime, ForeignKey, UniqueConstraint
 )
 from sqlalchemy.orm import DeclarativeBase, relationship
 from datetime import datetime, timezone
@@ -58,6 +58,8 @@ class Project(Base):
     description = Column(Text, nullable=False)
     idea = Column(Text, nullable=False)
     goal = Column(Text, nullable=True)
+    plan_start = Column(Date, nullable=True)
+    complete_in = Column(Integer, nullable=True)
     # status ∈ {intake, clarifying, goal_select, plan_gen, plan_review, execution}
     status = Column(String, nullable=False, default="intake")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

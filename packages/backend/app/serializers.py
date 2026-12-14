@@ -44,6 +44,8 @@ def serialize_project(p: models.Project) -> schemas.Project:
         description=p.description,
         idea=p.idea,
         goal=p.goal or "",
+        complete_in=p.complete_in,
+        plan_start=p.plan_start,
         status=p.status,
         steps=[serialize_step(s) for s in sorted(p.steps, key=lambda s: (s.order_index, s.id))],
         milestones=[serialize_milestone(m) for m in p.milestones],

@@ -5,9 +5,10 @@ from pydantic_ai.messages import (
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
+    SystemPromptPart,
 )
 
-from app.history import deserialize_turn, serialize_turn
+from app.history import deserialize_turn, serialize_turn, prepare_turn_for_replay
 
 
 def test_tool_exchange_survives_storage():
@@ -64,3 +65,40 @@ def test_tool_exchange_survives_storage():
 
     # Verify that serialization preserves the stored representation.
     assert serialize_turn(restored) == payload
+
+    # Replay preparation must preserve tool-call/result pairs and their IDs.
+    prepared = prepare_turn_for_replay(payload)
+    assert serialize_turn(prepared) == payload
+
+
+def test_replay_removes_old_instructions_without_changing_storage():
+    original = [
+        ModelRequest(
+            parts=[
+                SystemPromptPart(content="Current step status: todo"),
+                UserPromptPart(content="What should I do next?"),
+            ],
+            instructions="Old project context",
+        ),
+        ModelResponse(
+            parts=[TextPart(content="Start building the API.")]
+        ),
+    ]
+    payload = serialize_turn(original)
+
+    prepared = prepare_turn_for_replay(payload)
+
+    assert len(prepared) == 2
+    assert isinstance(prepared[0], ModelRequest)
+    assert len(prepared[0].parts) == 1
+    assert isinstance(prepared[0].parts[0], UserPromptPart)
+    assert prepared[0].instructions is None
+    assert isinstance(prepared[1], ModelResponse)
+    assert isinstance(prepared[1].parts[0], TextPart)
+    assert prepared[1].parts[0].content == "Start building the API."
+
+    # Preparing a replay must not rewrite the saved record.
+    stored = deserialize_turn(payload)
+    assert isinstance(stored[0], ModelRequest)
+    assert isinstance(stored[0].parts[0], SystemPromptPart)
+    assert stored[0].instructions == "Old project context"

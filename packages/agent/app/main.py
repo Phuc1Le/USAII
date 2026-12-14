@@ -11,7 +11,11 @@ from fastapi.responses import StreamingResponse
 # real handler so every module's logger.info(...) actually reaches stdout.
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-from app.config import CLARITY_THRESHOLD
+from app.config import (
+    CLARITY_THRESHOLD,
+    CHAT_HISTORY_ESTIMATED_TOKEN_BUDGET,
+)
+from app.history import select_recent_history
 from app.llm import embed_text, json_call
 from app.prompts import (
     build_chat_prompt,
@@ -89,7 +93,12 @@ def suggest_goals(body: GoalsRequest):
 
 @app.post("/agent/plan", response_model=PlanResponse)
 def generate_plan(body: PlanRequest):
-    return json_call(build_plan_prompt(body), PlanResponse)
+    plan = json_call(build_plan_prompt(body), PlanResponse)
+    try:
+        plan.validate_window(body.complete_in, body.plan_start)
+    except ValueError as exc:
+        raise HTTPException(502, "The plan exceeds the selected time window. Please generate it again.") from exc
+    return plan
 
 
 @app.post("/agent/tasks", response_model=GenerateTasksResponse)
@@ -101,7 +110,20 @@ def chat(body: ChatRequest):
     chat_prompt = build_chat_prompt(body)
     agent = build_agent(chat_prompt.system_instruction)
     deps = ChatDeps(project_id=body.project_id)
-    history = to_pydantic_history(body.history)
+    if body.native_turns:
+        try:
+            history = select_recent_history(
+                [turn.messages_json for turn in body.native_turns],
+                max_estimated_tokens=CHAT_HISTORY_ESTIMATED_TOKEN_BUDGET,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail="Saved chat history could not be restored.",
+            ) from exc
+    else:
+        # Compatibility for conversations without saved native turns.
+        history = to_pydantic_history(body.history)
     async def event_generator():
         try:
             async for event in stream_chat(

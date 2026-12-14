@@ -10,7 +10,10 @@ vi.mock('../src/api/client', () => ({ apiFetch: vi.fn(), streamChat: vi.fn() }))
 const api = vi.mocked(apiFetch)
 const goal = { title: 'Prototype', description: 'Build a prototype', complete_in: 7 }
 
-beforeEach(() => api.mockReset())
+beforeEach(() => {
+  api.mockReset()
+  sessionStorage.clear()
+})
 afterEach(cleanup)
 
 function startIntake() {

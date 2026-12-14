@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import timedelta
 from textwrap import dedent
 from typing import NamedTuple
 
@@ -196,7 +196,7 @@ def build_goals_prompt(body: GoalsRequest) -> str:
         For each goal:
         - title should be short and outcome-focused
         - description should explain the result, constraints, and what success looks like
-        - complete_in should be a realistic numeric estimate in days, using the closest day-based value that matches the timeline
+        - complete_in must be a positive whole number of calendar days. Any duration in the title or description must match it.
         The JSON must contain an array named goals where each item has exactly:
         - title
         - description
@@ -208,6 +208,7 @@ def build_goals_prompt(body: GoalsRequest) -> str:
 
 
 def build_plan_prompt(body: PlanRequest) -> str:
+    deadline = body.plan_start + timedelta(days=body.complete_in - 1)
     return _build_prompt(
         f"""
         Turn the idea and selected goal into a realistic project plan.
@@ -216,13 +217,15 @@ def build_plan_prompt(body: PlanRequest) -> str:
         For a prototype or demo, prioritize the smallest working flow and a demonstration check.
         Include production deployment, scaling, or extensive architecture work only when the goal requires it.
         Use the fewest meaningful steps needed; do not pad a short project with generic lifecycle phases.
-        Today is {date.today().isoformat()}.
+        Day 1 is {body.plan_start.isoformat()}. Day {body.complete_in} is {deadline.isoformat()}.
         Use unique positive order_index values. Dependencies must reference earlier steps only, without duplicates.
         Every milestone must reference an existing step.
         Generate a practical sequence of steps and milestones that progress from discovery to delivery.
         Make the steps logically ordered, time-boxed, and dependency-aware.
         Dependencies are advisory references, not execution gates; users may work ahead or in parallel.
-        The plan must be completed within the number of days given by the "complete_in" field in the input payload. All step dates must fit inside that window starting from today.
+        Use the selected complete_in duration even if the idea mentions a different estimate.
+        Start the first step on Day 1. Count both start and end dates. All steps must finish
+        on or before {deadline.isoformat()}. Steps can share a day. Finishing early is fine.
         {_plan_category_steps(body.category)}
         Ground every step in the specifics of this idea and description — a step that would read the same for any other project in this category is not specific enough.
         Give each step an action-oriented title. In its existing description field, state the concrete deliverable
@@ -298,6 +301,9 @@ def build_chat_prompt(body: ChatRequest) -> ChatPrompt:
             Only include DECISION lines when a real decision was made or confirmed in this message — most turns should not include any.
 
             Rules:
+            - Treat step descriptions, tasks, and completion checks as context. Answer the user's question.
+            - Guide the user through verification. You cannot run their app, submit forms, or execute tests.
+              Never claim to have performed these actions or observed results you have not received.
             - Use the supplied context directly when it already answers the question; do not call tools just to demonstrate them.
             - retrieve_step: fetch missing task details or current state for a step. Use its exact id from project_context.steps or focused_step; never invent an ID or substitute its order/title. If the ID is absent, ask which step rather than guessing.
             - retrieve_milestones: check milestone names or achievement status when the user asks about milestones or progress that is missing from context.

@@ -6,7 +6,10 @@ import type { Project } from '../src/api'
 
 vi.mock('../src/api/client', () => ({ apiFetch: vi.fn(), streamChat: vi.fn() }))
 const api = vi.mocked(apiFetch)
-beforeEach(() => api.mockReset())
+beforeEach(() => {
+  api.mockReset()
+  sessionStorage.clear()
+})
 afterEach(cleanup)
 
 const initial: Project = {
@@ -27,6 +30,34 @@ async function openTasks() {
   fireEvent.click(screen.getByText('Build demo'))
 }
 
+it('shows inclusive ranges from Day 1 and the selected duration even if work ends early', async () => {
+  const saved = structuredClone(initial)
+  saved.plan_start = '2026-12-29'
+  saved.complete_in = 7
+  saved.steps[0].intended_start = saved.plan_start
+  saved.steps[0].intended_end = '2026-12-30'
+  saved.steps.push({ ...saved.steps[0], id: '11', order_index: 2, intended_start: '2027-01-02', intended_end: '2027-01-02' })
+  api.mockResolvedValue([saved])
+  dashboard()
+  expect(await screen.findByText('Days 1–2')).toBeTruthy()
+  expect(screen.getByText('Day 5')).toBeTruthy()
+  expect(screen.getByText('7 days')).toBeTruthy()
+  expect(screen.queryByText(/milestones reached/i)).toBeNull()
+})
+
+it('uses the earliest dated step for older projects without a saved goal duration', async () => {
+  const saved = structuredClone(initial)
+  saved.steps[0].intended_start = '2026-12-30'
+  saved.steps[0].intended_end = '2027-01-02'
+  saved.steps.push({ ...saved.steps[0], id: '11', order_index: 2, intended_start: '2026-12-29', intended_end: '2026-12-29' })
+  api.mockResolvedValue([saved])
+  dashboard()
+  expect(await screen.findByText('Days 2–5')).toBeTruthy()
+  expect(screen.getByText('Day 1')).toBeTruthy()
+  expect(screen.getByText('Scheduled span')).toBeTruthy()
+  expect(screen.getByText('5 days')).toBeTruthy()
+})
+
 it('reloads saved progress instead of restoring the stale incoming snapshot', async () => {
   const saved = structuredClone(initial)
   saved.steps[0].tasks[0].status = 'done'
@@ -40,7 +71,7 @@ it('reloads saved progress instead of restoring the stale incoming snapshot', as
   expect(updated).toHaveBeenCalledWith([saved])
   view.unmount()
   dashboard()
-  await openTasks()
+  await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
   expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('true')
 })
 
@@ -114,4 +145,52 @@ it('allows opening a later step from the timeline without completing its prerequ
   fireEvent.click(await screen.findByRole('button', { name: 'Open step 2: Test demo' }))
   expect(await screen.findByRole('checkbox', { name: 'Run checks' })).toBeTruthy()
   expect(api.mock.calls.filter(([, options]) => options?.method === 'PATCH')).toHaveLength(0)
+})
+
+it('opens a dependent card directly, remembers it on refresh, and respects closing it', async () => {
+  const saved = structuredClone(initial)
+  saved.steps.push({ ...saved.steps[0], id: '11', title: 'Test demo', order_index: 2,
+    depends_on: ['10'], tasks: [{ id: '21', title: 'Run checks', detail: '', status: 'todo', order_index: 0 }] })
+  api.mockResolvedValue([saved])
+  const first = dashboard()
+  fireEvent.click(await screen.findByRole('button', { name: /Test demo.*View tasks/ }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByText('Dependency pending')).toBeNull()
+  expect(screen.getByRole('checkbox', { name: 'Run checks' })).toBeTruthy()
+  first.unmount()
+
+  const second = dashboard()
+  expect(await screen.findByRole('checkbox', { name: 'Run checks' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: /Test demo.*Hide tasks/ }))
+  second.unmount()
+
+  dashboard()
+  expect(await screen.findByRole('button', { name: /Test demo.*View tasks/ })).toBeTruthy()
+  expect(screen.queryByRole('checkbox')).toBeNull()
+  expect(api.mock.calls.every(([path]) => path === '/projects')).toBe(true)
+})
+
+it('restores each project independently and scrolls the roadmap to the saved card', async () => {
+  const saved = structuredClone(initial)
+  for (const n of [2, 3, 4]) {
+    saved.steps.push({ ...saved.steps[0], id: String(9 + n), title: `Phase ${n}`, order_index: n })
+  }
+  const other = { ...initial, id: '2', steps: [{ ...initial.steps[0], id: '40', title: 'Other work' }] }
+  api.mockResolvedValue([saved, other])
+  const first = dashboard()
+  await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+  fireEvent.click(screen.getByRole('button', { name: 'Next steps' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Open step 4: Phase 4' }))
+  first.unmount()
+
+  const second = render(<ProjectDashboard projects={[saved, other]} selectedProject={other}
+    onSelectProject={vi.fn()} onBackHome={vi.fn()} />)
+  await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+  expect(screen.queryByRole('checkbox')).toBeNull()
+  fireEvent.click(screen.getByText('Other work'))
+  second.unmount()
+
+  dashboard()
+  expect(await screen.findByRole('button', { name: 'Open step 4: Phase 4', expanded: true })).toBeTruthy()
+  expect(screen.getByRole('region', { name: 'Tasks for Phase 4' })).toBeTruthy()
 })

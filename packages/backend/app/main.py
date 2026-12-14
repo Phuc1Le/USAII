@@ -176,21 +176,20 @@ def create_project(
     # 1. ask the agent for a plan FIRST — nothing is written until it succeeds.
     # Creating the project row first would leave an orphaned, step-less project
     # behind (and in GET /projects) every time the agent 502s.
-    plan = agent_client.generate_plan(
-        schemas.PlanRequest(
-            category=body.category,
-            description=body.description,
-            idea=body.idea,
-            goal=body.goal,
-            complete_in=body.complete_in,
-        )
+    plan_request = schemas.PlanRequest(
+        category=body.category,
+        description=body.description,
+        idea=body.idea,
+        goal=body.goal,
+        complete_in=body.complete_in,
     )
+    plan = agent_client.generate_plan(plan_request)
 
     # Authentication may already have opened a transaction on this session.
     # Flush helpers obtain IDs; commit once after all writes and serialization.
     decision_ids = []
     try:
-        db_project = crud.create_project(db, body, user.id)
+        db_project = crud.create_project(db, body, user.id, plan_start=plan_request.plan_start)
         for qa in body.clarifying_answers:
             if qa.answer.strip():
                 decision = crud.save_decision(
@@ -488,7 +487,7 @@ def send_message(
             **step_context(focused_step_model),
             "tasks": [
                 {"title": t.title, "detail": t.detail or "", "status": t.status}
-                for t in focused_step_model.tasks
+                for t in sorted(focused_step_model.tasks, key=lambda task: (task.order_index, task.id))
             ],
         }
 
@@ -511,7 +510,7 @@ def send_message(
             else:
                 continue
             prior_steps.append({"title": s.title, "summary": content})
-
+    native_turns = crud.get_recent_native_turns(db, session_id)
     chat_request = {
         "session_id": str(session_id),
         "project_id": str(project.id),
@@ -528,6 +527,14 @@ def send_message(
             for m in session.messages[:-1][-10:]  # last 10 messages, excluding the one just saved above
         ],
         "new_message": body.content,
+            "native_turns": [
+            {
+                "id": turn.id,
+                "format_version": turn.format_version,
+                "messages_json": turn.messages_json,
+            }
+            for turn in native_turns
+        ],
     }
 
     if session.summary:
