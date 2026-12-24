@@ -3,6 +3,8 @@
 > **Turn a raw idea into a structured, living project plan — with an agent that remembers your progress.**
 
 
+[Watch the demo on YouTube](https://youtu.be/D0sNLcu132E)
+
 ## Why
 
 Most AI assistants can answer questions, but they struggle to guide users through long-term projects.
